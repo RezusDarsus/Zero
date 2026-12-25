@@ -1,8 +1,8 @@
 # Experiment plan: does human brain wiring help simulated agents survive?
 
-Version 2, 26 December 2026. Status: draft. Values marked **[pilot]** are set during the pilot and then frozen.
+Version 3, 26 December 2026. Status: draft. Values marked **[pilot]** are set during the pilot and then frozen.
 
-**Changed from version 1:** the main brain data is now the physical wiring of about 70 people instead of activity correlations from 28. The brain has 234 units instead of 100. The computing budget uses timings from this computer. A second study on real human neurons has been added.
+**Changed from version 2:** the human wiring file has been downloaded and checked. It covers only the cortex, so the main brain has 219 units instead of 234. The harder island is built and calibrated (section 5). Steps 1–3 are done.
 
 ## 1. Question
 
@@ -23,20 +23,29 @@ Do agents with a small network laid out like a human brain survive better than a
 | Source | [Structural and functional connectome from 70 young healthy adults](https://zenodo.org/records/2872624) |
 | File | `Individual_Connectomes.mat`, 701 MB, license CC-BY 4.0 |
 | What it measures | Physical connections between brain regions, estimated with diffusion MRI |
-| To confirm on opening | One network per person, and region counts of 83, 129, 234, 463 and 1,015 |
+| Confirmed contents | One wiring network for each of 70 people, at 68, 114, 219, 448 and 1,000 regions. Download checksum verified |
 
-If the file has no individual networks, return to version 1's approach with the OpenNeuro scans.
+**What the check found**
+
+- **Cortex only.** The dataset description mentions deeper areas, but the file leaves them out. There is **no hippocampus, hypothalamus, amygdala or thalamus**.
+- **No region names in the file.** Names must come from the matching Lausanne atlas, and their order must be verified before senses are connected to regions.
+- **At 219 regions:** 9–13% of possible connections exist. Networks from two people correlate at 0.54 on average, so people differ. One person has an unconnected region.
+- **At 1,000 regions:** 58 of 70 people have at least one unconnected region, so this size is less reliable.
+- **Self-connections** are present and must be removed.
+- **Activity networks** contain missing values at every size. This study doesn't use them.
+
+**Exclusion rule, set before any agent results:** exclude a person whose network is not fully connected at 219 regions. This removes 1 person and leaves 69.
 
 ### Size
 
-**Main brain: 234 units, one per region.** Timings on this computer (Ryzen 5 7535HS, 6 cores), for 20 agents over 4,032 ticks on one core:
+**Main brain: 219 units, one per region.** Timings on this computer, measured at the closest sizes (Ryzen 5 7535HS, 6 cores), for 20 agents over 4,032 ticks on one core:
 
 | Units per agent | Brain time per run | Use |
 |---:|---:|---|
-| 83 | 0.09 s | Size check |
-| **234** | **0.33 s** | **Main study** |
-| 463 | 1.1 s | Size check |
-| 1,015 | 4.5 s | Small check, 5 people |
+| 68 (timed at 83) | 0.09 s | Size check |
+| **219 (timed at 234)** | **0.33 s** | **Main study** |
+| 448 (timed at 463) | 1.1 s | Size check |
+| 1,000 (timed at 1,015) | 4.5 s | Small check, 5 people with connected networks |
 | 2,340 (10 per region) | 27 s | Not planned |
 
 The island itself adds about 0.3 s per run.
@@ -50,7 +59,7 @@ The island itself adds about 0.3 s per run.
 - The brain wiring stays **fixed**. Only the output weights are trained, so differences come from the wiring.
 - **Senses:** hunger, thirst, fatigue, health, daylight, temperature, distance to visible food and water, and the best remembered food and water scores.
 - **Choices:** seek food, seek water, rest, or explore.
-- **Input placement:** each sense connects to a fixed set of regions, for example place memory to the hippocampus and visible food to the visual cortex. The placement is identical in every group.
+- **Input placement:** each sense connects to a fixed set of regions, for example visible food to the visual cortex. Hunger, thirst and place memory have no matching deep area in this data, so their cortical regions are a design choice that must be justified. The placement is identical in every group.
 - **Unchanged for every group:** pathfinding, memory, and automatic eating and drinking on arrival.
 
 **Known limits.** Diffusion MRI can't show the direction of a connection, or whether it excites or inhibits. It also misses some connections and invents others.
@@ -85,23 +94,41 @@ A separate experiment mode leaves the normal island unchanged.
 - 20 adults per world, all from the same group.
 - Births, old age, gifts, teaching, tool-making and the "Speak" box are **off**.
 - Each run lasts 4,032 ticks (28 island days).
-- Food is reduced until group E reaches about 50% of the maximum survival score **[pilot]**. The present world is too easy: 14 baseline runs had 1 death in total.
-- Training, tuning and test worlds use separate seeds. Test seeds stay unused until the final run.
+- Food grows in only **0.6% of the normal places**, but those places hold more, so total food stays about the same. Finding and remembering food is the challenge.
+
+**Run one test world**
+
+```powershell
+cargo run --release -- --experiment 0.006 --seed 2001 --agents 20 --ticks 4032
+```
+
+**Calibration.** Group E's average survival score over 40 worlds (seeds 2001–2040) was 51%, with a range of 5–86%. Worlds differ a lot, so every group must be tested on the same worlds.
+
+**Why food is concentrated instead of removed.** Over 12 worlds with food in 1% of places:
+
+| Food design | No memory | Current rules | Knows every place |
+|---|---:|---:|---:|
+| Less food in total | 14% | 23% | 24% |
+| Same total, fewer places | 27% | 59% | 98% |
+
+When total food is cut, even perfect knowledge doesn't help, so no brain could stand out. The chosen design leaves room to improve. This shows that *knowledge* matters. Step 4 must still show that the network's *choices* matter.
+
+- Training, tuning and test worlds use separate seeds. Seeds 1001–1012 and 2001–2040 are already used for calibration. Test seeds stay unused until the final run.
 
 ## 6. Training and computing budget
 
 Train output weights with one evolution strategy, using identical settings for A–D. Starting budget: 50 generations × 32 candidates × 2 worlds = 3,200 runs per training **[pilot]**.
 
-**People:** 10 for the pilot and the other 60 for the main study, chosen at random before any agent results exist.
+**People:** 9 for the pilot and the other 60 for the main study, chosen at random before any agent results exist.
 
 | Part | Trainings | Core-hours |
 |---|---:|---:|
 | A and B: 60 people × 3 each | 360 | 205 |
 | C: 60 people × 1 | 60 | 34 |
 | D: shared by everyone | 20 | up to 11 |
-| Size check, 83 units: 20 people × A and B | 40 | 14 |
-| Size check, 463 units: 20 people × A and B | 40 | 49 |
-| Size check, 1,015 units: 5 people × A and B | 10 | 43 |
+| Size check, 68 units: 20 people × A and B | 40 | 14 |
+| Size check, 448 units: 20 people × A and B | 40 | 49 |
+| Size check, 1,000 units: 5 people × A and B | 10 | 43 |
 | **Total** | **530** | **about 360** |
 
 That is roughly **2.5 days** with all 6 cores fully used, excluding testing, failures and the pilot. These figures add separate timings of the island and a Python network. The pilot must measure the finished Rust version.
@@ -131,12 +158,12 @@ That is roughly **2.5 days** with all 6 cores fully used, excluding testing, fai
 
 | Step | Work | Gate |
 |---|---|---|
-| **1. Protect** | Start Git. Move scans out of `target/`, where `cargo clean` would delete them, and update both Python scripts | Brain Lab rebuilds with the same numbers |
-| **2. Brain data** | Download the 701 MB file and check its contents | Individual networks exist and look valid |
-| **3. Harder world** | Add experiment mode and a food setting in `src/sim.rs` and `src/main.rs` | Group E scores 40–60%. Same seed gives the same result. Normal mode is unchanged |
+| **1. Protect: done** | Git started. Scans moved to `data/mri/` | Passed. Brain Lab rebuilt identically |
+| **2. Brain data: done** | File is in `data/connectomes/`, outside Git | Passed, with the limits in section 2 |
+| **3. Harder world: done** | `--experiment` mode added | Passed. Group E scores 51%, results repeat exactly, and normal mode is unchanged |
 | **4. Controller** | Add `src/controller.rs`, called from `update_agent` | A trained network clearly beats an untrained one |
 | **5. Networks** | Build groups A–C | Tests confirm connection counts, strengths and spectral radius |
-| **6. Pilot** | Run 10 people. Set every **[pilot]** value | Cost is affordable and scores avoid 0% and 100% |
+| **6. Pilot** | Run 9 people. Set every **[pilot]** value | Cost is affordable and scores avoid 0% and 100% |
 | **7. Freeze** | Register the plan publicly, for example on OSF, and tag the code | Dated before the main run |
 | **8. Main study** | Run once | All runs finish, or failures are reported |
 | **9. Write** | 4–8 page paper with code and results | A supervisor or researcher has reviewed it |
