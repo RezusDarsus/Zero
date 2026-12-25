@@ -1,15 +1,19 @@
 mod cognition;
+mod controller;
 mod culture;
 mod evolution;
 mod save;
 mod sim;
 mod society;
 mod terrain;
+mod train;
 
+use controller::Brain;
 use save::SaveFile;
 use serde::Serialize;
 use sim::World;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::{env, error::Error, io};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
@@ -21,6 +25,10 @@ struct Options {
     save: Option<PathBuf>,
     import_phase_one: Option<PathBuf>,
     experiment: Option<f32>,
+    train: Option<PathBuf>,
+    generations: usize,
+    radius: f32,
+    brain: Option<PathBuf>,
 }
 
 fn options() -> Result<Option<Options>, String> {
@@ -32,13 +40,17 @@ fn options() -> Result<Option<Options>, String> {
         save: None,
         import_phase_one: None,
         experiment: None,
+        train: None,
+        generations: 50,
+        radius: 0.9,
+        brain: None,
     };
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         let arg = arg.to_str().ok_or("Invalid option encoding")?;
         if arg == "--help" || arg == "-h" {
             println!(
-                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
+                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--radius R]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --seed sets its wiring and --radius the wiring strength, where 0 switches it off.\n--brain runs a headless experiment with a trained brain.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
             );
             return Ok(None);
         }
@@ -47,6 +59,14 @@ fn options() -> Result<Option<Options>, String> {
             .ok_or_else(|| format!("Missing value for {arg}"))?;
         if arg == "--save" {
             options.save = Some(value.into());
+            continue;
+        }
+        if arg == "--train" {
+            options.train = Some(value.into());
+            continue;
+        }
+        if arg == "--brain" {
+            options.brain = Some(value.into());
             continue;
         }
         if arg == "--import-phase1" {
@@ -68,12 +88,25 @@ fn options() -> Result<Option<Options>, String> {
                         .ok_or("--experiment must be above 0 and up to 1")?,
                 )
             }
+            "--radius" => {
+                options.radius = value
+                    .parse()
+                    .ok()
+                    .filter(|radius| (0.0..=2.0).contains(radius))
+                    .ok_or("--radius must be between 0 and 2")?
+            }
+            "--generations" => options.generations = value.parse().map_err(invalid)?,
             "--ticks" => options.ticks = Some(value.parse().map_err(invalid)?),
             _ => return Err(format!("Unknown option: {arg}")),
         }
     }
     if !(20..=50).contains(&options.agents) {
         return Err("--agents must be between 20 and 50".into());
+    }
+    if options.brain.is_some()
+        && (options.experiment.is_none() || options.ticks.is_none() || options.save.is_some())
+    {
+        return Err("--brain requires --experiment and --ticks, without --save".into());
     }
     if options.port == 0 {
         return Err("--port must be greater than zero".into());
@@ -249,10 +282,49 @@ fn commit(request: Request, world: &mut World, save: &SaveFile, next: World) -> 
     json(request, world.snapshot())
 }
 
+fn train_brain(path: &Path, options: &Options) -> Result<(), Box<dyn Error + Send + Sync>> {
+    // Similar size and connection density to the human networks in the experiment plan.
+    const UNITS: usize = 219;
+    const DENSITY: f32 = 0.11;
+    const UNTRAINED: u32 = 10;
+    let file = std::fs::File::create_new(path)?;
+    let food = options.experiment.unwrap_or(0.006);
+    let start = Brain::random(UNITS, DENSITY, options.radius, options.seed);
+    let trained = train::train(&start, options.generations, options.seed, food);
+    serde_json::to_writer(io::BufWriter::new(file), &trained)?;
+
+    let mut brains = vec![None, Some(Arc::new(trained))];
+    brains.extend((0..UNTRAINED).map(|i| {
+        let output = train::random_output(&start, options.seed.wrapping_mul(1000) + i);
+        Some(Arc::new(start.with_output(output)))
+    }));
+    let worlds: Vec<_> = train::VALIDATION_SEEDS.collect();
+    let scores = train::score_all(&brains, &worlds, food);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "seed": options.seed,
+            "generations": options.generations,
+            "radius": options.radius,
+            "food_share": food,
+            "validation_worlds": worlds,
+            "rules": train::mean(&scores[0]),
+            "trained": train::mean(&scores[1]),
+            "untrained": scores[2..].iter().map(|s| train::mean(s)).collect::<Vec<_>>(),
+            "rules_by_world": scores[0],
+            "trained_by_world": scores[1],
+        }))?
+    );
+    Ok(())
+}
+
 fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let Some(options) = options()? else {
         return Ok(());
     };
+    if let Some(path) = &options.train {
+        return train_brain(path, &options);
+    }
     let save_path = options.save.or_else(|| {
         options
             .ticks
@@ -277,6 +349,14 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         },
     };
     if let Some(ticks) = options.ticks {
+        if let Some(path) = &options.brain {
+            let brain: Brain =
+                serde_json::from_reader(io::BufReader::new(std::fs::File::open(path)?))?;
+            if !brain.valid() {
+                return Err("Invalid brain file".into());
+            }
+            world.set_brain(Some(Arc::new(brain)));
+        }
         let initial_population = world.society().founders;
         world.advance(ticks);
         if let Some(save) = &save {

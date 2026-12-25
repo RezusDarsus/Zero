@@ -1,0 +1,177 @@
+//! A small recurrent brain with fixed wiring. Training changes only the output weights.
+
+use crate::terrain::Rng;
+use serde::{Deserialize, Serialize};
+use std::f32::consts::TAU;
+
+pub const SENSES: usize = 13;
+pub const CHOICES: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Food,
+    Water,
+    Rest,
+    Explore,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Brain {
+    pub units: usize,
+    // Connections into unit i are links[starts[i]..starts[i + 1]], as (source, weight).
+    starts: Vec<usize>,
+    links: Vec<(u32, f32)>,
+    input: Vec<f32>,
+    pub output: Vec<f32>,
+}
+
+impl Brain {
+    /// Symmetric, positive wiring with random placement, scaled to a spectral radius.
+    pub fn random(units: usize, density: f32, radius: f32, seed: u32) -> Self {
+        let mut rng = Rng::new(seed ^ 0x51ed_270b);
+        let mut wiring = vec![0.0; units * units];
+        for i in 0..units {
+            for j in 0..i {
+                if rng.unit() < density {
+                    let weight = normal(&mut rng).abs();
+                    wiring[i * units + j] = weight;
+                    wiring[j * units + i] = weight;
+                }
+            }
+        }
+        Self::from_wiring(units, &wiring, radius, seed)
+    }
+
+    pub fn from_wiring(units: usize, wiring: &[f32], radius: f32, seed: u32) -> Self {
+        assert_eq!(wiring.len(), units * units);
+        let scale = match spectral_radius(units, wiring) {
+            r if r > 0.0 => radius / r,
+            _ => 0.0,
+        };
+        let mut starts = vec![0];
+        let mut links = Vec::new();
+        for row in wiring.chunks_exact(units) {
+            links.extend(
+                row.iter()
+                    .enumerate()
+                    .filter(|(_, weight)| **weight != 0.0)
+                    .map(|(j, weight)| (j as u32, weight * scale)),
+            );
+            starts.push(links.len());
+        }
+        let mut rng = Rng::new(seed ^ 0x2f6b_14c9);
+        Self {
+            units,
+            starts,
+            links,
+            input: (0..units * SENSES).map(|_| rng.unit() - 0.5).collect(),
+            output: vec![0.0; CHOICES * units],
+        }
+    }
+
+    pub fn with_output(&self, output: Vec<f32>) -> Self {
+        assert_eq!(output.len(), self.output.len());
+        Self {
+            output,
+            ..self.clone()
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        self.starts.len() == self.units + 1
+            && self.starts[0] == 0
+            && self.starts.is_sorted()
+            && self.starts[self.units] == self.links.len()
+            && self.links.iter().all(|&(j, _)| (j as usize) < self.units)
+            && self.input.len() == self.units * SENSES
+            && self.output.len() == self.units * CHOICES
+    }
+
+    pub fn think(&self, senses: &[f32; SENSES], state: &mut Vec<f32>) -> Choice {
+        state.resize(self.units, 0.0);
+        let next: Vec<f32> = (0..self.units)
+            .map(|i| {
+                let recurrent: f32 = self.links[self.starts[i]..self.starts[i + 1]]
+                    .iter()
+                    .map(|&(j, weight)| weight * state[j as usize])
+                    .sum();
+                let sensed = dot(&self.input[i * SENSES..(i + 1) * SENSES], senses);
+                (recurrent + sensed).tanh()
+            })
+            .collect();
+        *state = next;
+        let mut best = (Choice::Food, f32::NEG_INFINITY);
+        for (choice, weights) in [Choice::Food, Choice::Water, Choice::Rest, Choice::Explore]
+            .into_iter()
+            .zip(self.output.chunks_exact(self.units))
+        {
+            let score = dot(weights, state);
+            if score > best.1 {
+                best = (choice, score);
+            }
+        }
+        best.0
+    }
+}
+
+pub fn normal(rng: &mut Rng) -> f32 {
+    (-2.0 * (1.0 - rng.unit()).ln()).sqrt() * (TAU * rng.unit()).cos()
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+// Power iteration on the squared matrix, valid because the wiring is symmetric.
+fn spectral_radius(units: usize, wiring: &[f32]) -> f32 {
+    let multiply =
+        |v: &[f32]| -> Vec<f32> { wiring.chunks_exact(units).map(|row| dot(row, v)).collect() };
+    let mut v: Vec<f32> = (0..units).map(|i| 1.0 + (i % 7) as f32 * 0.01).collect();
+    let mut radius = 0.0;
+    for _ in 0..500 {
+        let next = multiply(&multiply(&v));
+        let size = dot(&next, &next).sqrt();
+        if size == 0.0 {
+            return 0.0;
+        }
+        radius = (size / dot(&v, &v).sqrt()).sqrt();
+        v = next.iter().map(|x| x / size).collect();
+    }
+    radius
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wiring_is_scaled_and_symmetric() {
+        let brain = Brain::random(60, 0.11, 0.9, 3);
+        assert!(brain.valid());
+        let mut wiring = vec![0.0; 60 * 60];
+        for i in 0..60 {
+            for &(j, weight) in &brain.links[brain.starts[i]..brain.starts[i + 1]] {
+                wiring[i * 60 + j as usize] = weight;
+            }
+        }
+        assert!((spectral_radius(60, &wiring) - 0.9).abs() < 1e-3);
+        assert!((0..60).all(|i| wiring[i * 61] == 0.0));
+        assert!((0..60).all(|i| (0..60).all(|j| wiring[i * 60 + j] == wiring[j * 60 + i])));
+        // A known case: eigenvalues are 2 and -2.
+        assert!((spectral_radius(2, &[0.0, 2.0, 2.0, 0.0]) - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn past_senses_change_the_state_only_through_wiring() {
+        let state_after = |brain: &Brain, first: f32| {
+            let mut state = Vec::new();
+            brain.think(&[first; SENSES], &mut state);
+            brain.think(&[0.5; SENSES], &mut state);
+            state
+        };
+        let wired = Brain::random(40, 0.2, 0.9, 5);
+        assert_ne!(state_after(&wired, 0.0), state_after(&wired, 1.0));
+        let unwired = Brain::from_wiring(40, &[0.0; 1600], 0.9, 5);
+        assert_eq!(state_after(&unwired, 0.0), state_after(&unwired, 1.0));
+    }
+}

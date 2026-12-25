@@ -1,10 +1,12 @@
 use crate::cognition::{Decision, EpisodeKind, Intent, Mind, Observation, Personality, Resource};
+use crate::controller::{Brain, Choice, SENSES};
 use crate::culture::{Culture, CultureView, Task, Work, Workshop};
 use crate::evolution::{Genome, Speech};
 use crate::society::{ADULT_AGE, Life, Society, SocietyView, TICKS_PER_AGE_YEAR};
 use crate::terrain::{self, AREA, Biome, Rng, Tile, WIDTH, distance, neighbors};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 pub const MINUTES_PER_TICK: u64 = 10;
 pub const TICKS_PER_DAY: u64 = 144;
@@ -251,6 +253,11 @@ pub struct World {
     // Experiment mode: the share of food sites that exist. None is the normal island.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     experiment: Option<f32>,
+    // When set, this brain replaces the rules that choose between needs, rest and exploring.
+    #[serde(skip)]
+    brain: Option<Arc<Brain>>,
+    #[serde(skip)]
+    brain_states: Vec<Vec<f32>>,
     #[serde(skip)]
     visit_marks: Vec<u32>,
     #[serde(skip)]
@@ -349,6 +356,47 @@ impl World {
         self.experiment
     }
 
+    pub fn set_brain(&mut self, brain: Option<Arc<Brain>>) {
+        self.brain_states = vec![Vec::new(); self.agents.len()];
+        self.brain = brain;
+    }
+
+    fn choose(&mut self, id: usize, conditions: &Conditions) -> Option<Choice> {
+        let brain = self.brain.clone()?;
+        let from = self.agents[id].position;
+        let near = |route: Option<Route>, radius: usize| {
+            route.map_or(0.0, |r| 1.0 - r.length as f32 / (radius + 1) as f32)
+        };
+        let food = near(self.route(from, 6, |world, i| world.food[i] >= 1.0), 6);
+        let water = near(self.route(from, 9, |world, i| world.tiles[i].spring), 9);
+        let agent = &self.agents[id];
+        let recalled = |resource| {
+            agent
+                .mind
+                .recalled_places(from, resource, self.tick, conditions.season_index, |i| {
+                    self.tiles[i].biome
+                })
+                .first()
+                .map_or(0.0, |&(_, score)| ((score + 20.0) / 40.0).clamp(0.0, 1.0))
+        };
+        let senses: [f32; SENSES] = [
+            1.0,
+            agent.hunger,
+            agent.thirst,
+            agent.fatigue,
+            agent.health,
+            conditions.daylight,
+            conditions.temperature_c / 30.0,
+            food,
+            water,
+            recalled(Resource::Food),
+            recalled(Resource::Water),
+            f32::from(u8::from(agent.life.food_portion)),
+            f32::from(u8::from(agent.life.water_portion)),
+        ];
+        Some(brain.think(&senses, &mut self.brain_states[id]))
+    }
+
     // Ticks lived by the founders, divided by the most they could have lived.
     pub fn survival_score(&self) -> f64 {
         let lived: u64 = self
@@ -427,6 +475,8 @@ impl World {
                 ..Culture::default()
             },
             experiment,
+            brain: None,
+            brain_states: Vec::new(),
             visit_marks: vec![0; AREA],
             search_id: 0,
         };
@@ -720,8 +770,12 @@ impl World {
             0.0068 * agent.pace * (1.15 - 0.30 * genes.value(4))
         };
         agent.fatigue = (agent.fatigue + fatigue_change).clamp(0.0, 1.0);
-        let deprivation =
+        let mut deprivation =
             (agent.hunger - 0.84).max(0.0) * 0.057 + (agent.thirst - 0.82).max(0.0) * 0.11;
+        if self.experiment.is_some() {
+            // Without a cost for exhaustion, never resting would be a free advantage.
+            deprivation += (agent.fatigue - 0.90).max(0.0) * 0.06;
+        }
         agent.health = (agent.health - deprivation + if deprivation == 0.0 { 0.004 } else { 0.0 })
             .clamp(0.0, 1.0);
         if agent.health == 0.0 {
@@ -798,13 +852,21 @@ impl World {
             agent.mind.decide(self.tick, Intent::Eat, None);
             return;
         }
+        let choice = self.choose(id, conditions);
+        let agent = &mut self.agents[id];
         let urgent = agent.thirst > 0.74 || agent.hunger > 0.78;
         let rest_threshold = (if conditions.daylight < 0.10 {
             0.43
         } else {
             0.76
         }) - if !(5..63).contains(&age) { 0.08 } else { 0.0 };
-        if !urgent && (agent.fatigue > rest_threshold || (resting && agent.fatigue > 0.14)) {
+        let rest = match choice {
+            Some(choice) => choice == Choice::Rest,
+            None => {
+                !urgent && (agent.fatigue > rest_threshold || (resting && agent.fatigue > 0.14))
+            }
+        };
+        if rest {
             agent.activity = Activity::Resting;
             if !resting && agent.fatigue > 0.60 {
                 agent
@@ -818,7 +880,13 @@ impl World {
         let caution = agent.mind.personality.caution;
         let water_threshold = 0.60 - 0.14 * caution;
         let food_threshold = 0.64 - 0.14 * caution;
-        let need = if agent.thirst > water_threshold
+        let need = if let Some(choice) = choice {
+            match choice {
+                Choice::Food => Some(Resource::Food),
+                Choice::Water => Some(Resource::Water),
+                Choice::Rest | Choice::Explore => None,
+            }
+        } else if agent.thirst > water_threshold
             && (agent.thirst + 0.09 >= agent.hunger || agent.hunger <= food_threshold)
         {
             Some(Resource::Water)
@@ -1091,6 +1159,25 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brain_replaces_the_rules_and_exhaustion_has_a_cost() {
+        // With blank output weights a brain always picks its first choice, food.
+        let blank = Arc::new(Brain::random(10, 0.3, 0.9, 1));
+        let act = |mut world: World, brain: Option<Arc<Brain>>, fatigue: f32| {
+            world.set_brain(brain);
+            let agent = &mut world.agents[0];
+            (agent.hunger, agent.thirst, agent.fatigue) = (0.1, 0.1, fatigue);
+            let conditions = world.conditions();
+            world.update_agent(0, &conditions);
+            (world.agents[0].activity, world.agents[0].health)
+        };
+        let test = || World::new_experiment(7, 20, 1.0);
+        assert_eq!(act(test(), None, 0.8).0, Activity::Resting);
+        assert_eq!(act(test(), Some(blank), 0.8).0, Activity::SeekingFood);
+        assert!(act(test(), None, 1.0).1 < 1.0);
+        assert_eq!(act(World::new(7, 20), None, 1.0).1, 1.0);
+    }
 
     #[test]
     fn experiment_isolates_survival_and_repeats_exactly() {
