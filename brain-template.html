@@ -1,0 +1,30 @@
+﻿<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Genesis | Brain lab</title>
+<style>
+body{background:#101719;color:#edf6f1;font:16px/1.55 system-ui;max-width:1100px;margin:4vw auto;padding:0 4vw}h1{font-size:clamp(30px,5vw,52px);letter-spacing:-.05em;margin:0}small,a,b{color:#80daca}p{color:#b8c7c9}section,nav{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}button,select{font:inherit;color:inherit;background:#202d31;border:1px solid #40575b;border-radius:6px;padding:8px;cursor:pointer}button.active{border-color:#80daca;color:#80daca}img{width:100%;background:black}article{display:grid;grid-template-columns:1.25fr 1fr;gap:5%}table{width:100%;font-size:13px;text-align:center}td{height:36px}th{text-align:left;font-weight:400}meter{width:100%}hr{border:0;border-top:1px solid #40575b;margin:32px 0}@media(max-width:760px){article{display:block}td{font-size:10px}button{padding:4px}}
+</style>
+<small>PROJECT GENESIS &nbsp; / &nbsp; RESEARCH</small><h1>Five brains, one movie</h1>
+<p>Compare five adults at the same anatomical level. Select a scan to inspect its functional network.</p>
+<nav id="people"></nav><p>Axial slice &nbsp; <select id="level"><option>Hippocampal level</option><option selected>Visual cortex level</option><option>Auditory cortex level</option><option>Motor cortex level</option></select> &nbsp; Image left = participant right</p>
+<article><div><h2 id="heading"></h2><table id="grid"></table><p>Movie fMRI · Pearson r from −1 to +1. Teal indicates positive correlation and orange indicates negative correlation. L and R mark hemispheres.</p></div>
+<div><h2>Simulated response</h2><p>Send a pulse to one region and compare the model scores after three steps.</p><select id="pulse"></select><div id="bars"></div><p>These scores come from a toy recurrent network. They are not measured responses.</p></div></article>
+<hr><h2>What the regions do</h2>
+<p>Visual cortex processes visual features. Motor cortex contributes to voluntary movement, especially on the opposite side of the body. Auditory cortex processes sound. The hippocampus supports memory for events and places. Each works with many other regions.</p>
+<details><summary>Data and model assumptions</summary><p>Normalized MRI and movie fMRI from sub-pixar123–127. Mean signal in 6 mm spheres, using the study’s visual and motor centers and approximate auditory and hippocampal coordinates. Regressed intercept, linear trend and supplied nuisance terms over 168 frames. Correlations use frames 11–167. A shared stimulus, motion and physiology can affect correlations. These estimates do not identify anatomical pathways, causal direction or personality.</p>
+<p>The model starts with a unit pulse and repeats tanh(input + 0.7 W × state) three times. W uses positive off-diagonal correlations divided by each row sum. This is an experimental design choice.</p></details>
+<p>Richardson, Lisandrelli, Riobueno-Naylor &amp; Saxe · <a href="https://openneuro.org/datasets/ds000228">OpenNeuro ds000228</a> · <a href="https://doi.org/10.1038/s41467-018-03399-2">Study</a>. This data was obtained from the OpenfMRI database. Its accession number is ds000228.</p>
+<script>
+const data=PROFILES, names=['Visual L','Visual R','Motor L','Motor R','Auditory L','Auditory R','Hippocampus L','Hippocampus R'];
+let chosen=0;
+pulse.innerHTML=names.map(n=>'<option>'+n+'</option>').join('');
+function draw(){
+people.innerHTML=data.map((d,i)=>'<button class="'+(i===chosen?'active':'')+'" onclick="chosen='+i+';draw()"><img alt="MRI '+d.id+'" src="data:image/png;base64,'+d.images[level.selectedIndex]+'">'+d.id+'</button>').join('');
+const {r,id}=data[chosen];
+heading.textContent='Functional correlations / '+id;
+grid.innerHTML='<tr><th></th>'+names.map((n,i)=>'<th>'+(i+1)+'</th>').join('')+'</tr>'+r.map((row,i)=>'<tr><th>'+(i+1)+' '+names[i]+'</th>'+row.map((v,j)=>'<td style="background:rgba('+(v>0?'22,138,127':'186,89,39')+','+(i===j?0:Math.abs(v))+')">'+(i===j?'—':v.toFixed(2))+'</td>').join('')+'</tr>').join('');
+const input=names.map((_,i)=>Number(i===pulse.selectedIndex)),sum=a=>a.reduce((x,y)=>x+y,0);
+let state=input;
+for(let t=0;t<3;t++)state=r.map((row,i)=>{const w=row.map((v,j)=>i===j?0:Math.max(v,0));return Math.tanh(input[i]+0.7*sum(w.map((v,j)=>v*state[j]))/(sum(w)||1))});
+bars.innerHTML=state.map((v,i)=>'<div>'+names[i]+' &nbsp; <b>'+v.toFixed(3)+'</b><meter value="'+v+'"></meter></div>').join('');
+}
+pulse.onchange=level.onchange=draw;draw()
+</script>

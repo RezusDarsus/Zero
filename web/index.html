@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#e9eeea">
+  <title>Project Genesis · 3D viewer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script type="importmap">{"imports":{"three":"/vendor/three.module.min.js"}}</script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="wordmark"><span class="mark" aria-hidden="true">✳</span><h1>Project Genesis</h1></div>
+    <form id="reset-form" class="seed-form">
+      <label for="seed">World seed</label>
+      <input id="seed" type="number" min="0" max="4294967295" step="1" required disabled>
+      <button id="restart" type="submit" disabled>Restart world</button>
+    </form>
+  </header>
+  <main>
+    <section class="map-column" aria-labelledby="world-heading">
+      <div class="map-heading">
+        <h2 id="world-heading">The island</h2>
+        <div class="map-meta"><a id="culture-jump" href="#discoveries">Discoveries</a><span id="coordinates">1 km² of land</span></div>
+      </div>
+      <div class="view-bar">
+        <fieldset class="view-mode"><legend class="sr-only">Island view</legend>
+          <label><input type="radio" name="view-mode" value="3d" checked>3D</label>
+          <label><input type="radio" name="view-mode" value="iso">2.5D</label>
+          <label><input type="radio" name="view-mode" value="map">Map</label>
+        </fieldset>
+        <output id="view-status" aria-live="polite">Loading 3D…</output>
+        <div id="camera-controls" aria-label="Camera controls" hidden>
+          <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+          <button type="button" id="reset-camera">Reset view</button>
+          <button type="button" id="follow" aria-pressed="false" disabled>Follow</button>
+        </div>
+      </div>
+      <div class="map-stage" id="map-stage">
+        <canvas id="map" role="img" aria-label="Island terrain with inhabitants and freshwater springs"></canvas>
+        <canvas id="island3d" tabindex="0" aria-label="Interactive 3D island. Use arrow keys to orbit and plus or minus to zoom." hidden></canvas>
+        <div class="map-label agent-tag" id="agent-tag" aria-hidden="true" hidden></div>
+        <div class="map-label compass" aria-hidden="true">N<span id="compass-arrow">↑</span></div>
+        <div class="map-label scale" aria-hidden="true"><span id="scale-bar"></span>100 m</div>
+        <fieldset class="layers">
+          <legend class="sr-only">Map layers</legend>
+          <label><input type="radio" name="layer" value="terrain" checked>Terrain</label>
+          <label><input type="radio" name="layer" value="resources">Resources</label>
+          <label><input type="radio" name="layer" value="homes">Homes</label>
+        </fieldset>
+      </div>
+      <div id="legend" class="legend" aria-label="Map legend"></div>
+      <div class="transport" aria-label="Simulation controls">
+        <button id="play" class="primary" disabled><span aria-hidden="true">▶</span> Run</button>
+        <button id="step" title="Advance 10 minutes" disabled>Step +10 min</button>
+        <label class="speed">Speed <select id="speed" disabled><option value="1">1×</option><option value="6">6×</option><option value="36">36×</option><option value="144">144×</option></select></label>
+        <output id="status" class="status" aria-live="polite">Connecting…</output>
+      </div>
+      <section id="discoveries" class="discoveries" aria-labelledby="discoveries-heading" tabindex="-1">
+        <header class="panel-heading"><h2 id="discoveries-heading">Discoveries</h2><p id="culture-totals" class="learning"></p></header>
+        <div class="catalog">
+          <section aria-labelledby="designs-heading">
+            <h3 id="designs-heading">Validated designs</h3>
+            <ol id="designs" class="memory-list"></ol>
+          </section>
+          <section class="design-detail" aria-label="Selected design" id="design-detail"></section>
+        </div>
+        <div class="panel-heading work-heading">
+          <h3 id="work-heading">Experiment and teaching log</h3>
+          <label class="sr-only" for="work-kind">Discovery log category</label>
+          <select id="work-kind"><option value="discoveries">Inventions &amp; refinements</option><option value="trials">All experiments</option><option value="crafting">Toolmaking</option><option value="teaching">Teaching</option><option value="next-generation">Across generations</option></select>
+        </div>
+        <ol id="work-events" class="memory-list" aria-labelledby="work-heading"></ol>
+      </section>
+    </section>
+    <aside aria-label="Island observations">
+      <section class="conditions" aria-labelledby="clock-heading">
+        <div class="section-label" id="clock-heading">Island time</div>
+        <div class="clock"><span id="time">06:00</span><span id="day">Day 1</span></div>
+        <div class="weather"><span id="season">Spring</span><span id="weather">Clear</span><span id="temp">10 °C</span></div>
+      </section>
+      <section class="society-summary" aria-labelledby="society-heading">
+        <div class="panel-heading"><h2 id="society-heading">Island society</h2><span id="generations" class="population"></span></div>
+        <dl class="census" id="census-stats"></dl>
+        <div id="census-chart" class="census-chart" role="img" hidden></div>
+        <p id="social-totals" class="learning"></p>
+      </section>
+      <section class="inhabitants" aria-labelledby="inhabitants-heading">
+        <div class="panel-heading"><h2 id="inhabitants-heading">Inhabitants</h2><span id="population" class="population"></span></div>
+        <div id="roster" hidden>
+          <button type="button" data-shift="-1" aria-label="Previous inhabitants">&#8249;</button>
+          <div id="portraits"></div>
+          <button type="button" data-shift="1" aria-label="Next inhabitants">&#8250;</button>
+        </div>
+        <label for="agent" class="sr-only">Inspect an inhabitant</label>
+        <select id="agent" disabled><option value="">Inspect an inhabitant</option></select>
+        <fieldset class="inspector-tabs" id="inspector-tabs" hidden>
+          <legend class="sr-only">Inhabitant panel</legend>
+          <label><input type="radio" name="inspector" value="needs" checked>Needs</label>
+          <label><input type="radio" name="inspector" value="mind">Mind &amp; memory</label>
+          <label><input type="radio" name="inspector" value="society">Society</label>
+          <label><input type="radio" name="inspector" value="craft">Craft</label>
+        </fieldset>
+        <div id="agent-details">Select a map marker or use the list to see an inhabitant’s needs and memories.</div>
+        <div id="agent-mind" hidden>
+          <p id="decision" class="decision"></p>
+          <dl id="personality" class="traits" aria-label="Personality traits"></dl>
+          <section class="memory-section">
+            <h3>Inheritance</h3>
+            <p class="learning" id="genes"></p>
+            <h3>Language</h3>
+            <p id="words" class="learning"></p>
+            <form id="contact"><input aria-label="Speak a word" placeholder="Try a word" maxlength="16" pattern="[a-zA-Z]+" required><button>Speak</button></form>
+            <p id="reply" role="status" class="learning"></p>
+          </section>
+          <p id="learning" class="learning"></p>
+          <section class="memory-section" aria-labelledby="memory-heading">
+            <h3 id="memory-heading">Recent experiences</h3>
+            <ol id="memories" class="memory-list"></ol>
+          </section>
+          <details class="memory-section">
+            <summary id="places-heading">Remembered places</summary>
+            <p id="food-outlook" class="learning"></p>
+            <ol id="places" class="memory-list"></ol>
+          </details>
+        </div>
+        <div id="agent-society" hidden>
+          <p id="life-stage" class="decision"></p>
+          <p class="learning">One year of life takes two island days.</p>
+          <p id="life-contributions" class="learning"></p>
+          <section class="memory-section" aria-labelledby="family-heading">
+            <div class="panel-heading"><h3 id="family-heading">Family</h3><button id="home-pin" type="button" class="home-pin" hidden>Show home</button></div>
+            <dl id="family" class="family"></dl>
+          </section>
+          <section class="memory-section" aria-labelledby="relationships-heading">
+            <h3 id="relationships-heading">Relationships</h3>
+            <ol id="relationships" class="memory-list"></ol>
+          </section>
+        </div>
+        <div id="agent-craft" hidden>
+          <p id="craft-counts" class="learning"></p>
+          <section class="memory-section" aria-labelledby="tools-heading">
+            <h3 id="tools-heading">Tools carried</h3>
+            <ol id="tools" class="memory-list craft-list"></ol>
+          </section>
+          <section class="memory-section" aria-labelledby="recipes-heading">
+            <h3 id="recipes-heading">Know-how</h3>
+            <ol id="recipes" class="memory-list craft-list"></ol>
+          </section>
+          <details class="memory-section">
+            <summary>Personal experiments</summary>
+            <ol id="personal-trials" class="memory-list craft-list"></ol>
+          </details>
+        </div>
+      </section>
+      <section class="field-log" aria-labelledby="log-heading">
+        <div class="panel-heading"><h2 id="log-heading">Field log</h2><label class="filter"><input type="checkbox" id="filter" disabled> Selected only</label></div>
+        <label class="sr-only" for="log-kind">Field log category</label>
+        <select id="log-kind"><option value="social">Society events</option><option value="milestones">Family milestones</option><option value="survival">Island activity</option></select>
+        <ol id="events" aria-label="Recent events"></ol>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>
