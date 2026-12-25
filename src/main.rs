@@ -20,6 +20,7 @@ struct Options {
     ticks: Option<u64>,
     save: Option<PathBuf>,
     import_phase_one: Option<PathBuf>,
+    experiment: Option<f32>,
 }
 
 fn options() -> Result<Option<Options>, String> {
@@ -30,13 +31,14 @@ fn options() -> Result<Option<Options>, String> {
         ticks: None,
         save: None,
         import_phase_one: None,
+        experiment: None,
     };
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         let arg = arg.to_str().ok_or("Invalid option encoding")?;
         if arg == "--help" || arg == "-h" {
             println!(
-                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE]\n\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
+                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
             );
             return Ok(None);
         }
@@ -57,6 +59,15 @@ fn options() -> Result<Option<Options>, String> {
             "--seed" => options.seed = value.parse().map_err(invalid)?,
             "--agents" => options.agents = value.parse().map_err(invalid)?,
             "--port" => options.port = value.parse().map_err(invalid)?,
+            "--experiment" => {
+                options.experiment = Some(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|share| *share > 0.0 && *share <= 1.0)
+                        .ok_or("--experiment must be above 0 and up to 1")?,
+                )
+            }
             "--ticks" => options.ticks = Some(value.parse().map_err(invalid)?),
             _ => return Err(format!("Unknown option: {arg}")),
         }
@@ -215,7 +226,7 @@ fn serve(request: Request, world: &mut World, save: &SaveFile) -> io::Result<()>
                 .strip_prefix("/api/reset/")
                 .and_then(|part| part.parse::<u32>().ok())
             {
-                let next = World::new(seed, world.society().founders);
+                let next = world.restart(seed);
                 return commit(request, world, save, next);
             }
             error(request, 400, "Invalid simulation command")
@@ -250,6 +261,9 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     });
     let save = save_path.map(SaveFile::open).transpose()?;
     let loaded = save.as_ref().map(SaveFile::load).transpose()?.flatten();
+    if options.experiment.is_some() && (loaded.is_some() || options.import_phase_one.is_some()) {
+        return Err("--experiment requires a new checkpoint file".into());
+    }
     let mut world = match (loaded, options.import_phase_one) {
         (Some(_), Some(_)) => return Err("Phase 1 import requires a new checkpoint file".into()),
         (Some(world), None) => world,
@@ -257,7 +271,10 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             let file = std::io::BufReader::new(std::fs::File::open(path)?);
             World::import_phase_one(serde_json::from_reader(file)?)?
         }
-        (None, None) => World::new(options.seed, options.agents),
+        (None, None) => match options.experiment {
+            Some(share) => World::new_experiment(options.seed, options.agents, share),
+            None => World::new(options.seed, options.agents),
+        },
     };
     if let Some(ticks) = options.ticks {
         let initial_population = world.society().founders;
@@ -266,37 +283,41 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             save.write(&world)?;
         }
         let state = world.snapshot();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "seed": state.seed,
-                "tick": state.tick,
-                "conditions": state.conditions,
-                "initial_population": initial_population,
-                "population": state.population,
-                "society": {
-                    "births": state.society.births, "deaths": state.society.deaths,
-                    "children": state.society.children, "households": state.society.households,
-                    "generations": state.society.generations, "gifts": state.society.gifts,
-                    "lessons": state.society.lessons, "family_lessons": state.society.family_lessons
-                },
-                "culture": {
-                    "trials": state.culture.trials, "rejected": state.culture.rejected,
-                    "discoveries": state.culture.designs.len(), "lessons": state.culture.lessons,
-                    "intergenerational_lessons": state.culture.intergenerational_lessons,
-                    "tools_made": state.culture.tools_made, "tool_uses": state.culture.tool_uses,
-                    "refinements": state.culture.designs.iter().filter(|d| d.discovery.refines.is_some()).count(),
-                },
-                "meals": state.agents.iter().map(|a| u64::from(a.meals)).sum::<u64>(),
-                "drinks": state.agents.iter().map(|a| u64::from(a.drinks)).sum::<u64>(),
-                "distance_m": state.agents.iter().map(|a| a.distance_m).sum::<f32>(),
-                "land_cells": world.map().land_cells,
-                "meters_per_cell": world.map().meters_per_cell,
-                "recall_trips": state.agents.iter().map(|a| u64::from(a.mind.recall_trips)).sum::<u64>(),
-                "successful_returns": state.agents.iter().map(|a| u64::from(a.mind.successful_returns)).sum::<u64>(),
-                "empty_patches": state.agents.iter().map(|a| u64::from(a.mind.empty_patches)).sum::<u64>()
-            }))?
-        );
+        let mut summary = serde_json::json!({
+            "seed": state.seed,
+            "tick": state.tick,
+            "conditions": state.conditions,
+            "initial_population": initial_population,
+            "population": state.population,
+            "society": {
+                "births": state.society.births, "deaths": state.society.deaths,
+                "children": state.society.children, "households": state.society.households,
+                "generations": state.society.generations, "gifts": state.society.gifts,
+                "lessons": state.society.lessons, "family_lessons": state.society.family_lessons
+            },
+            "culture": {
+                "trials": state.culture.trials, "rejected": state.culture.rejected,
+                "discoveries": state.culture.designs.len(), "lessons": state.culture.lessons,
+                "intergenerational_lessons": state.culture.intergenerational_lessons,
+                "tools_made": state.culture.tools_made, "tool_uses": state.culture.tool_uses,
+                "refinements": state.culture.designs.iter().filter(|d| d.discovery.refines.is_some()).count(),
+            },
+            "meals": state.agents.iter().map(|a| u64::from(a.meals)).sum::<u64>(),
+            "drinks": state.agents.iter().map(|a| u64::from(a.drinks)).sum::<u64>(),
+            "distance_m": state.agents.iter().map(|a| a.distance_m).sum::<f32>(),
+            "land_cells": world.map().land_cells,
+            "meters_per_cell": world.map().meters_per_cell,
+            "recall_trips": state.agents.iter().map(|a| u64::from(a.mind.recall_trips)).sum::<u64>(),
+            "successful_returns": state.agents.iter().map(|a| u64::from(a.mind.successful_returns)).sum::<u64>(),
+            "empty_patches": state.agents.iter().map(|a| u64::from(a.mind.empty_patches)).sum::<u64>()
+        });
+        if let Some(share) = world.experiment() {
+            summary["experiment"] = serde_json::json!({
+                "food_share": share,
+                "survival_score": world.survival_score(),
+            });
+        }
+        println!("{}", serde_json::to_string_pretty(&summary)?);
         return Ok(());
     }
     let server = Server::http(("127.0.0.1", options.port))?;

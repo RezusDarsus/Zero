@@ -248,6 +248,9 @@ pub struct World {
     society: Society,
     #[serde(default)]
     culture: Culture,
+    // Experiment mode: the share of food sites that exist. None is the normal island.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    experiment: Option<f32>,
     #[serde(skip)]
     visit_marks: Vec<u32>,
     #[serde(skip)]
@@ -259,6 +262,19 @@ struct Route {
     next: usize,
     destination: usize,
     length: usize,
+}
+
+// Removes food sites by a fixed draw per site, so a smaller share is a subset of a larger one.
+// The remaining sites hold more, keeping total food about equal: finding food is the challenge.
+fn concentrate_food(tiles: &mut [Tile], seed: u32, share: f32) {
+    for (i, tile) in tiles.iter_mut().enumerate() {
+        let draw = Rng::new(seed ^ 0x6f1d_93b5 ^ (i as u32).wrapping_mul(0x9e37_79b9)).unit();
+        if draw >= share {
+            tile.food_capacity = 0.0;
+        } else {
+            tile.food_capacity /= share;
+        }
+    }
 }
 
 impl World {
@@ -318,7 +334,36 @@ impl World {
     }
 
     pub fn new(seed: u32, population: usize) -> Self {
-        let tiles = terrain::generate(seed);
+        Self::create(seed, population, None)
+    }
+
+    pub fn new_experiment(seed: u32, population: usize, food_share: f32) -> Self {
+        Self::create(seed, population, Some(food_share))
+    }
+
+    pub fn restart(&self, seed: u32) -> Self {
+        Self::create(seed, self.society.founders, self.experiment)
+    }
+
+    pub fn experiment(&self) -> Option<f32> {
+        self.experiment
+    }
+
+    // Ticks lived by the founders, divided by the most they could have lived.
+    pub fn survival_score(&self) -> f64 {
+        let lived: u64 = self
+            .agents
+            .iter()
+            .map(|a| a.life.died_at.unwrap_or(self.tick) - a.life.born_at)
+            .sum();
+        lived as f64 / (self.agents.len() as u64 * self.tick).max(1) as f64
+    }
+
+    fn create(seed: u32, population: usize, experiment: Option<f32>) -> Self {
+        let mut tiles = terrain::generate(seed);
+        if let Some(share) = experiment {
+            concentrate_food(&mut tiles, seed, share);
+        }
         let land_cells = tiles.iter().filter(|tile| tile.walkable()).count();
         let meters_per_cell = (1_000_000.0 / land_cells as f32).sqrt();
         let food = tiles.iter().map(|tile| tile.food_capacity).collect();
@@ -381,6 +426,7 @@ impl World {
                 started_at: Some(0),
                 ..Culture::default()
             },
+            experiment,
             visit_marks: vec![0; AREA],
             search_id: 0,
         };
@@ -476,6 +522,12 @@ impl World {
             }
         }
         self.tiles = terrain::generate(self.seed);
+        if let Some(share) = self.experiment {
+            if !(share > 0.0 && share <= 1.0) {
+                return Err("Invalid checkpoint food share");
+            }
+            concentrate_food(&mut self.tiles, self.seed, share);
+        }
         self.food_sites = self
             .tiles
             .iter()
@@ -487,6 +539,9 @@ impl World {
     }
 
     pub fn say(&mut self, id: usize, word: &str) -> bool {
+        if self.experiment.is_some() {
+            return false;
+        }
         let Some(a) = self.agents.get_mut(id) else {
             return false;
         };
@@ -627,7 +682,7 @@ impl World {
         for i in 0..count {
             self.update_agent((i + offset) % count, &conditions);
         }
-        if self.tick.is_multiple_of(6) {
+        if self.experiment.is_none() && self.tick.is_multiple_of(6) {
             self.society
                 .step(self.tick, self.seed, &mut self.agents, &mut self.culture);
         }
@@ -639,7 +694,7 @@ impl World {
             return;
         }
         let age = agent.life.age(self.tick);
-        if age >= agent.life.lifespan {
+        if self.experiment.is_none() && age >= agent.life.lifespan {
             self.end_life(id, true);
             return;
         }
@@ -772,7 +827,8 @@ impl World {
         } else {
             None
         };
-        if need.is_none()
+        if self.experiment.is_none()
+            && need.is_none()
             && age >= 8
             && agent.health > 0.62
             && agent.fatigue < 0.60
@@ -1035,6 +1091,66 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experiment_isolates_survival_and_repeats_exactly() {
+        let run = || {
+            let mut world = World::new_experiment(7, 20, 0.05);
+            world.advance(2016);
+            world
+        };
+        let mut world = run();
+        assert!(serde_json::to_vec(&world).unwrap() == serde_json::to_vec(&run()).unwrap());
+        assert_eq!(world.agents.len(), 20);
+        assert!(world.society.families.is_empty());
+        assert!(world.agents.iter().all(|a| {
+            a.workshop.recipes.is_empty()
+                && a.life.gifts_given == 0
+                && a.life.lessons_given == 0
+                && a.speech.words.iter().all(String::is_empty)
+        }));
+        assert!((0.0..=1.0).contains(&world.survival_score()));
+        assert!(!world.say(0, "ka"));
+
+        // A saved experiment keeps its food sites and its future.
+        let mut loaded: World =
+            serde_json::from_slice(&serde_json::to_vec(&world).unwrap()).unwrap();
+        loaded.restore_terrain().unwrap();
+        assert_eq!(loaded.food_sites, world.food_sites);
+        world.advance(300);
+        loaded.advance(300);
+        assert!(serde_json::to_vec(&world).unwrap() == serde_json::to_vec(&loaded).unwrap());
+    }
+
+    #[test]
+    fn survival_score_counts_only_ticks_lived_and_old_age_is_off() {
+        let mut world = World::new_experiment(7, 20, 1.0);
+        for agent in &mut world.agents {
+            agent.life.starting_age = agent.life.lifespan;
+        }
+        world.tick = 100;
+        assert_eq!(world.survival_score(), 1.0);
+        world.advance(1);
+        assert!(world.agents.iter().all(|a| a.activity != Activity::Dead));
+        world.tick = 100;
+        for agent in &mut world.agents[..10] {
+            agent.life.died_at = Some(50);
+        }
+        assert_eq!(world.survival_score(), 0.75);
+    }
+
+    #[test]
+    fn fewer_food_sites_are_a_subset_and_keep_total_food() {
+        let sites = |share| World::new_experiment(3, 20, share).food_sites;
+        let (few, many, all) = (sites(0.1), sites(0.5), sites(1.0));
+        assert!(few.iter().all(|i| many.contains(i)));
+        assert_eq!(all, World::new(3, 20).food_sites);
+        let share = many.len() as f32 / all.len() as f32;
+        assert!((0.4..0.6).contains(&share), "{share}");
+        let total = |world: World| world.food.iter().sum::<f32>();
+        let ratio = total(World::new_experiment(3, 20, 0.5)) / total(World::new(3, 20));
+        assert!((0.8..1.2).contains(&ratio), "{ratio}");
+    }
 
     #[test]
     fn households_raise_children_and_pass_on_resources_and_knowledge() {
