@@ -1,8 +1,8 @@
 # Experiment plan: does human brain wiring help simulated agents survive?
 
-Version 3, 26 December 2026. Status: draft. Values marked **[pilot]** are set during the pilot and then frozen.
+Version 4, 26 December 2026. Status: draft. Values marked **[pilot]** are set during the pilot and then frozen.
 
-**Changed from version 2:** the human wiring file has been downloaded and checked. It covers only the cortex, so the main brain has 219 units instead of 234. The harder island is built and calibrated (section 5). Steps 1–3 are done.
+**Changed from version 3:** the small brain is built and learns the task (step 4). A check with random wiring showed that the wiring does not affect survival yet, so step 5 is new: the task must need the wiring before human data is used.
 
 ## 1. Question
 
@@ -102,18 +102,20 @@ A separate experiment mode leaves the normal island unchanged.
 cargo run --release -- --experiment 0.006 --seed 2001 --agents 20 --ticks 4032
 ```
 
-**Calibration.** Group E's average survival score over 40 worlds (seeds 2001–2040) was 51%, with a range of 5–86%. Worlds differ a lot, so every group must be tested on the same worlds.
+**Calibration.** Group E's average survival score over 40 worlds (seeds 2001–2040) was 47%, with a range of 4–90%. Worlds differ a lot, so every group must be tested on the same worlds.
 
-**Why food is concentrated instead of removed.** Over 12 worlds with food in 1% of places:
+**Exhaustion has a cost.** In this mode only, tiredness above 90% reduces health. Without this, never resting would be a free advantage.
+
+**Why food is concentrated instead of removed.** Measured before the exhaustion cost was added, over 12 worlds with food in 1% of places:
 
 | Food design | No memory | Current rules | Knows every place |
 |---|---:|---:|---:|
 | Less food in total | 14% | 23% | 24% |
 | Same total, fewer places | 27% | 59% | 98% |
 
-When total food is cut, even perfect knowledge doesn't help, so no brain could stand out. The chosen design leaves room to improve. This shows that *knowledge* matters. Step 4 must still show that the network's *choices* matter.
+When total food is cut, even perfect knowledge doesn't help, so no brain could stand out. The chosen design leaves room to improve. This shows that *knowledge* matters. Step 4 shows that the network's *choices* matter.
 
-- Training, tuning and test worlds use separate seeds. Seeds 1001–1012 and 2001–2040 are already used for calibration. Test seeds stay unused until the final run.
+- Training, tuning and test worlds use separate seeds. Seeds 1001–1012 and 2001–2040 are already used for calibration, 5001–5020 for validation, and 100,000 upwards for training. Test seeds stay unused until the final run.
 
 ## 6. Training and computing budget
 
@@ -160,17 +162,50 @@ That is roughly **2.5 days** with all 6 cores fully used, excluding testing, fai
 |---|---|---|
 | **1. Protect: done** | Git started. Scans moved to `data/mri/` | Passed. Brain Lab rebuilt identically |
 | **2. Brain data: done** | File is in `data/connectomes/`, outside Git | Passed, with the limits in section 2 |
-| **3. Harder world: done** | `--experiment` mode added | Passed. Group E scores 51%, results repeat exactly, and normal mode is unchanged |
-| **4. Controller** | Add `src/controller.rs`, called from `update_agent` | A trained network clearly beats an untrained one |
-| **5. Networks** | Build groups A–C | Tests confirm connection counts, strengths and spectral radius |
-| **6. Pilot** | Run 9 people. Set every **[pilot]** value | Cost is affordable and scores avoid 0% and 100% |
-| **7. Freeze** | Register the plan publicly, for example on OSF, and tag the code | Dated before the main run |
-| **8. Main study** | Run once | All runs finish, or failures are reported |
-| **9. Write** | 4–8 page paper with code and results | A supervisor or researcher has reviewed it |
+| **3. Harder world: done** | `--experiment` mode added | Passed. Group E scores 47%, results repeat exactly, and normal mode is unchanged |
+| **4. Controller: done** | `src/controller.rs` and `src/train.rs` added | Passed. Trained 47%, untrained 3–4% (section 8.1) |
+| **5. Make wiring matter** | Change the task so agents must use the network's own memory (section 8.1) | Trained networks with random wiring clearly beat the same networks without wiring |
+| **6. Networks** | Build groups A–C | Tests confirm connection counts, strengths and spectral radius |
+| **7. Pilot** | Run 9 people. Set every **[pilot]** value | Cost is affordable and scores avoid 0% and 100% |
+| **8. Freeze** | Register the plan publicly, for example on OSF, and tag the code | Dated before the main run |
+| **9. Main study** | Run once | All runs finish, or failures are reported |
+| **10. Write** | 4–8 page paper with code and results | A supervisor or researcher has reviewed it |
 
-If computing costs too much, reduce generations equally for every group before step 7. Don't reduce the number of people.
+If computing costs too much, reduce generations equally for every group before step 8. Don't reduce the number of people.
 
-If step 4 fails, fix the task or training before using brain data.
+If step 5 fails, don't use brain data. If wiring has no effect at all, human and scrambled wiring will score the same whatever the truth is.
+
+### 8.1 First results with random wiring
+
+Three networks of 219 units, each trained for 50 generations and scored on the same 20 validation worlds:
+
+| Network | Seed 1 | Seed 2 | Seed 3 | Average |
+|---|---:|---:|---:|---:|
+| Trained, with wiring | 46% | 46% | 48% | **47.0%** |
+| Trained, without wiring | 48% | 47% | 46% | **46.8%** |
+| Untrained, 10 per seed | 3% | 4% | 3% | 4% |
+| Current rules | | | | 42% |
+
+The difference between wiring and no wiring is 0.2 percentage points, with a standard error of 0.9 points across worlds.
+
+**Likely reason (not yet tested).** Everything the agent needs is in its senses at each moment. The existing place memory, which is separate from the network, already supplies the best remembered food and water. The network has nothing to remember.
+
+**Options to test, in this order**
+
+1. Remove the remembered-place senses, so the network must track what it has met.
+2. Show some information only briefly, such as a signal that food will appear later in a certain place.
+3. Give the network finer control, such as choosing a direction, instead of four broad goals.
+
+Compare each option with and without random wiring. Choose the task on this basis only, before any human wiring is tested, so the task is not picked to favour human brains.
+
+**Repeat a run**
+
+```powershell
+cargo run --release -- --train brain.json --seed 1
+cargo run --release -- --train no-wiring.json --seed 1 --radius 0
+```
+
+One training took 4–6 minutes on 5 of 12 processor threads.
 
 ## 9. Second study: real human neurons
 
@@ -189,7 +224,7 @@ Start it only after the main study's pilot works. A result from one person's tis
 - **Order:** preprint, then a workshop or conference such as [ALIFE](https://alife.org/conferences/), then possibly a journal.
 - **For applications:** public code, the registered plan, the preprint and a one-page summary.
 - **Honesty:** state how AI tools were used. You should be able to explain every method here without help.
-- **Find a supervisor before step 7.**
+- **Find a supervisor before step 8.**
 
 ## 11. Later studies
 
