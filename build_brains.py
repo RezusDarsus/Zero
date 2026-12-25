@@ -1,7 +1,7 @@
 from pathlib import Path
 import numpy as np, nibabel as nib, h5py, json, base64, io
 from PIL import Image
-root=Path('target/mri')
+root=Path('data/mri')
 centers=[[-10,-86,2],[10,-86,2],[-38,-20,58],[38,-24,58],[-50,-22,8],[50,-22,8],[-24,-20,-16],[24,-20,-16]]
 profiles=[]
 for i in range(123,128):
