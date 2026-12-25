@@ -286,7 +286,7 @@ function updateLegend() {
   const primary = layer === 'terrain'
     ? ['Beach', 'Meadow', 'Forest', 'Highland'].map(name => [name, `rgb(${colors[name].join(',')})`])
     : layer === 'homes' ? [['Household', homeColor]] : [['Food', resourceColors.food], ['Timber', resourceColors.timber], ['Stone', resourceColors.stone]];
-  const people = mode === 'map' ? [['Adult', personColor], ['Child', childColor]] : [];
+  const people = [['Adult', personColor], ['Child', childColor]];
   byId('legend').replaceChildren(...[...primary, ['Spring', springColor], ...people].map(([name, color]) => {
     const label = document.createElement('span');
     const swatch = document.createElement('i');

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/vendor/OrbitControls.js';
 
-import {buildLandscape, ocean, height, random} from './landscape.js';
+import {GroundCover, buildLandscape, ocean, height, random} from './landscape.js';
 import {appearance, createFigures, Portraits} from './people.js';
 
 const markerColors = { adult: '#ffbf68', child: '#f39586', spring: '#51e7ed', food: '#e7ad5e', timber: '#a2e87f', stone: '#e1d9f3', pin: '#ffe2a0' };
@@ -36,11 +36,39 @@ export class IslandView {
     this.sea.rotation.x = -Math.PI / 2;
     this.scene.add(this.sea);
     this.sea.material.uniforms.horizon.value=this.scene.background;
+    this.cover = new GroundCover(this.scene);
     this.land = new THREE.Group();
     this.people = new THREE.Group();
     this.overlays = new THREE.Group();
     this.scene.add(this.land, this.people, this.overlays);
     this.agents = new Map();
+    // Fixed-size symbols keep distant people selectable without enlarging their bodies.
+    const dots = new THREE.BufferGeometry();
+    dots.setAttribute('position',new THREE.BufferAttribute(new Float32Array(96*3),3));
+    dots.setAttribute('color',new THREE.BufferAttribute(new Float32Array(96*3),3));
+    dots.setDrawRange(0,0);
+    this.dots = new THREE.Points(dots,new THREE.ShaderMaterial({
+      transparent:true,depthWrite:false,depthTest:false,vertexColors:true,
+      uniforms:{size:{value:7*this.renderer.getPixelRatio()}},
+      vertexShader:`
+        uniform float size;
+        varying vec3 tint;
+        void main(){
+          tint=color;
+          gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+          gl_PointSize=size;
+        }`,
+      fragmentShader:`
+        varying vec3 tint;
+        void main(){
+          float r=length(gl_PointCoord-.5);
+          gl_FragColor=vec4(mix(tint,vec3(.01,.04,.035),smoothstep(.24,.35,r)),1.-smoothstep(.4,.5,r));
+          #include <colorspace_fragment>
+        }`
+    }));
+    this.dots.frustumCulled=false;
+    this.dots.renderOrder=10;
+    this.scene.add(this.dots);
     this.resources = new THREE.Group();
     this.homes = new THREE.Group();
     this.pins = new THREE.Group();
@@ -56,9 +84,9 @@ export class IslandView {
     this.controls.zoomToCursor = true;
     this.controls.maxPolarAngle = Math.PI * .47;
     this.controls.minPolarAngle = .14;
-    this.controls.minDistance = 2.65;
+    this.controls.minDistance = .12;
     this.controls.minZoom = .52;
-    this.controls.maxZoom = 24;
+    this.controls.maxZoom = 650;
     this.controls.maxDistance = 205;
     this.controls.maxTargetRadius = 57;
     this.controls.addEventListener('change', () => this.schedule());
@@ -197,20 +225,21 @@ export class IslandView {
     const marker = this.agents.get(id);
     this.following = marker ? id : null;
     if (marker) {
+      const unit = marker.group.scale.y;
       this.overview=false;
       const target = marker.group.position.clone().add(new THREE.Vector3(0, .88*marker.group.scale.y, 0));
       const angle = marker.group.rotation.y + .31;
       const dir = new THREE.Vector3(Math.sin(angle),.32,Math.cos(angle));
-      for(let d=.65;d<4;d+=.32) {
+      for(let d=.65*unit;d<5*unit;d+=.32*unit) {
         const y=this.groundAt(target.x+dir.x*d,target.z+dir.z*d);
-        dir.y=Math.max(dir.y,(y+.42-target.y)/d);
+        dir.y=Math.max(dir.y,(y+.4*unit-target.y)/d);
       }
       if (this.camera.isOrthographicCamera) {
-        dir.y= .79;
+        dir.y=Math.max(dir.y,.92);
         dir.setLength(100);
-        this.camera.zoom=Math.min(24,this.camera.top/2.7);
+        this.camera.zoom=Math.min(this.controls.maxZoom,this.camera.top/(3.35*unit));
         this.camera.updateProjectionMatrix();
-      } else dir.multiplyScalar(3.85);
+      } else dir.multiplyScalar(4.7*unit);
       this.camera.position.copy(target).add(dir);
       this.controls.target.copy(target);
       this.controls.update();
@@ -220,6 +249,9 @@ export class IslandView {
 
   terrain(map) {
     this.map = map;
+    // Model units are metres. One terrain unit spans an entire simulation cell.
+    this.metre = 1 / map.meters_per_cell;
+    this.controls.minDistance = 2.6*this.metre;
     this.data = null;
     this.locationKey = null;
     for(const m of this.agents.values())m.badge.geometry.dispose();
@@ -324,11 +356,19 @@ export class IslandView {
       if(crowd.length>1) {
         const index=crowd.indexOf(agent.id);
         const angle=index*2.4;
-        const radius=.33*Math.sqrt(index+1);
+        const radius=1.65*this.metre*Math.sqrt(index+1);
         position.x+=Math.sin(angle)*radius;
         position.z+=Math.cos(angle)*radius;
         position.y=this.groundAt(position.x,position.z);
         if(position.y<.04) position.copy(this.point(agent.position));
+      }
+      if (this.map.tiles[agent.position].spring) {
+        // Stand at the edge of the water, including when several agents share a spring.
+        const bank = crowd.indexOf(agent.id)*2.4 + .4;
+        const center = this.point(agent.position);
+        position.x = center.x + .36*Math.sin(bank);
+        position.z = center.z + .36*Math.cos(bank);
+        position.y = this.groundAt(position.x,position.z);
       }
       const age = agent.life.starting_age + Math.floor((state.tick - agent.life.born_at) / state.society.ticks_per_age_year);
       let marker = this.agents.get(agent.id);
@@ -348,7 +388,7 @@ export class IslandView {
         marker.look=appearance(state.seed,agent.id,age);
       }
       marker.activity=agent.activity;
-      marker.group.scale.setScalar((.56+.44*Math.min(1,age/18))*marker.look.height);
+      marker.group.scale.setScalar(this.metre*(.56+.44*Math.min(1,age/18))*marker.look.height);
       if (!position.equals(marker.position)) {
         const from = marker.group.position;
         if (Math.hypot(position.x - from.x, position.z - from.z) > .03) {
@@ -381,7 +421,7 @@ export class IslandView {
   }
 
   clearSightline(marker) {
-    const close = marker && (this.camera.isOrthographicCamera ? this.camera.zoom>4 : this.controls.getDistance()<14);
+    const close = marker && (this.camera.isOrthographicCamera ? this.camera.zoom>12 : this.controls.getDistance()<5);
     if (!close && !this.clearing) return;
     this.clearing=!!close;
     const target = marker?.group.position;
@@ -401,7 +441,7 @@ export class IslandView {
           const x=p.x-target.x,z=p.z-target.z;
           const along=x*dir.x+z*dir.z;
           const across=x*dir.z-z*dir.x;
-          hide=along>-.52 && along<range+.5 && Math.abs(across)<1.04 &&
+          hide=along>-.45 && along<range+.5 && Math.abs(across)<.74 &&
             p.y+2.55>target.y+along*slope;
         }
         if(hide===hidden.has(i))continue;
@@ -425,7 +465,7 @@ export class IslandView {
       this.frame = 0;
       let moving = false;
       for (const marker of this.agents.values()) {
-        if (marker.group.position.distanceToSquared(marker.position) > .0001) {
+        if (marker.group.position.distanceToSquared(marker.position) > 1e-8) {
           marker.phase += .45*dt;
           marker.stride = Math.min(.59, marker.group.position.distanceTo(marker.position) * 2.5);
           marker.group.position.lerp(marker.position,1-Math.pow(.79,dt));
@@ -438,23 +478,42 @@ export class IslandView {
       if (follow) {
         const target=follow.group.position.clone();
         target.y+=.88*follow.group.scale.y;
-        if(target.distanceToSquared(this.controls.target)>.0001)this.aim(target);
+        if(target.distanceToSquared(this.controls.target)>1e-9)this.aim(target);
       }
       this.clearSightline(follow);
       if(moving || this.wasMoving)this.renderer.shadowMap.needsUpdate=true;
       this.wasMoving=moving;
       this.controls.update();
       this.compass.style.transform = `rotate(${this.controls.getAzimuthalAngle()}rad)`;
+      // Retain depth precision at island scale and let the lens get close at eye level.
+      const near=this.camera.isOrthographicCamera ? .1 : Math.min(.12,this.controls.getDistance()*.025);
+      if (near!==this.camera.near) {
+        this.camera.near=near;
+        this.camera.updateProjectionMatrix();
+      }
       this.camera.updateMatrixWorld();
+      const close=this.camera.isOrthographicCamera ? this.camera.top/this.camera.zoom<2 : this.controls.getDistance()<4;
+      this.cover.update(this,close);
+      const dots=this.dots.geometry;
+      let count=0;
       const visible=[];
       for(const marker of this.agents.values()) {
         const p=this.project(marker,.93);
         if(p.x < -this.h*.52 || p.x > this.w+this.h*.52 || p.y < -this.h*.52 || p.y > this.h*1.52)continue;
-        marker.group.userData.distant=this.camera.isOrthographicCamera ? this.camera.zoom<2 :
-          this.camera.position.distanceTo(marker.group.position)>34;
+        const size=Math.abs(this.project(marker,1.8).y-this.project(marker,0).y);
+        if(!close && size<9 && p.visible) {
+          const {x,y,z}=marker.group.position;
+          dots.attributes.position.setXYZ(count,x,y+.93*marker.group.scale.y,z);
+          const type=marker.badge.visible ? 'pin' : marker.age<18 ? 'child' : 'adult';
+          this.materials[type].color.toArray(dots.attributes.color.array,3*count++);
+        }
+        if(size<3 && !close)continue;
+        marker.group.userData.distant=size<36;
         if(!marker.group.userData.distant || marker.badge.visible)this.fitFeet(marker);
         visible.push(marker);
       }
+      dots.setDrawRange(0,count);
+      dots.attributes.position.needsUpdate=dots.attributes.color.needsUpdate=true;
       this.figures.draw(visible);
       this.renderer.render(this.scene, this.camera);
       this.updateLabel();

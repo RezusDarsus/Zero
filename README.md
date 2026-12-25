@@ -6,6 +6,8 @@ An artificial-life research prototype. A seeded Rust simulation generates an isl
 
 The viewer opens in **3D**. Select **2.5D** for an orthographic view that keeps distant objects at the same scale as nearby ones. In either view, use the arrows under **Inhabitants** to browse portraits. Choose a portrait to move the camera to that person and follow them. **Reset view** returns to the whole island.
 
+Bodies in 3D and 2.5D use the island's metres per cell. At island scale, colored dots mark people who would be too small to distinguish. Choose a portrait for a close-up. The camera reveals grass, flowers and pebbles at ground level.
+
 The world seed and inhabitant ID determine each person's appearance. Children grow and older inhabitants develop gray hair. These visual traits are independent of the simulation's genetic traits. Trees, rocks, snow and shoreline details are visual scenery. Use the Resources layer for current availability.
 
 Drag to orbit, scroll or pinch to zoom, and select an inhabitant or use the picker to inspect them. **Follow** keeps the camera with the selected inhabitant. **Map** opens the overhead view and is available when WebGL 2 is unavailable. Terrain uses the island's existing elevation values with exaggerated relief for readability. All three views use the same simulation state and keep the family and discovery panels.

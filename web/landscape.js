@@ -126,16 +126,16 @@ export function buildLandscape(view) {
     const y = view.groundAt(x,z);
     anchor = new THREE.Vector3(x,y,z);
     if (tile.spring) {
-      put('pond','#41deed',center.x,center.y+.045,center.z,.48,.12,.48);
+      put('pond','#41deed',center.x,center.y+.005,center.z,.23,.018,.23);
       for(let j=0;j<8;j++) {
         const a=j*Math.PI/4;
-        put('stone','#bdb7a0',center.x+.48*Math.cos(a),center.y+.04,center.z+.48*Math.sin(a),.13,.09+rand()*.12,.12);
+        put('stone','#bdb7a0',center.x+.23*Math.cos(a),center.y+.009,center.z+.23*Math.sin(a),.044,.03+rand()*.04,.041);
       }
       return;
     }
     if ((biome==='Forest' && rand()<.69) || (biome==='Meadow' && rand()<.037)) {
-      const s = .62+rand()*.75;
-      put('trunk','#835431',x,y+.34*s-.12,z,.092*s,1.06*s,.092*s);
+      const s = .46+rand()*.58;
+      put('trunk','#835431',x,y+.34*s-.08,z,.046*s,1.16*s,.046*s);
       if ((e>.45 || rand()<.44) && biome==='Forest') {
         const base = new THREE.Color(pick(pine));
         for(let j=0;j<3;j++) {
@@ -157,12 +157,12 @@ export function buildLandscape(view) {
       put('stone',color,x+s*.7,y-.055,z+s*.3,s*.55,s*.56,s*.6);
     } else if (biome!=='Beach') {
       if(tile.food_capacity>0) {
-        put('leaf','#599443',x,y+.09,z,.31,.26,.31);
-        for(let j=0;j<4;j++) put('leaf','#ed6236',x+Math.sin(j*2)*.16,y+.27,z+Math.cos(j*2)*.16,.061,.063,.061);
+        put('leaf','#599443',x,y+.025,z,.082,.056,.082);
+        for(let j=0;j<4;j++) put('leaf','#ed6236',x+Math.sin(j*2)*.04,y+.061,z+Math.cos(j*2)*.04,.008,.009,.008);
       } else {
         const color=pick(['#79ad46','#d5d968','#699a49']);
-        for(let j=-1;j<=1;j++) put('blade',color,x+j*.055,y+.06,z,.038,.16+rand()*.17,.04,j*.49);
-        if(rand()<.26) put('leaf',pick(['#fff6d3','#ffc52d','#ef9869']),x,y+.22,z,.067,.06,.067);
+        for(let j=-1;j<=1;j++) put('blade',color,x+j*.009,y+.008,z,.006,.016+rand()*.016,.006,j*.49);
+        if(rand()<.26) put('leaf',pick(['#fff6d3','#ffc52d','#ef9869']),x,y+.023,z,.007,.006,.007);
       }
     }
   });
@@ -178,5 +178,78 @@ export function buildLandscape(view) {
     mesh.castShadow = kind!=='blade' && kind!=='pond';
     mesh.receiveShadow = true;
     land.add(mesh);
+  }
+}
+
+// Detail only the nine terrain cells around the camera target. Seeding each
+// cell separately keeps the ground cover fixed as the camera crosses a border.
+export class GroundCover {
+  constructor(scene) {
+    const material=new THREE.MeshLambertMaterial({flatShading:true});
+    this.grass=new THREE.InstancedMesh(new THREE.ConeGeometry(1,1,3),material,9*135*3);
+    this.stones=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1),material,9*135*2);
+    for(const batch of [this.grass,this.stones]) {
+      batch.count=0;
+      batch.receiveShadow=true;
+      batch.frustumCulled=false;
+      scene.add(batch);
+    }
+  }
+
+  update(view,close) {
+    const {width,seed,tiles}=view.map;
+    this.grass.visible=this.stones.visible=close;
+    if(!close)return;
+    const center=(width-1)/2;
+    const cx=Math.round(view.controls.target.x+center);
+    const cz=Math.round(view.controls.target.z+center);
+    const key=[seed,cx,cz].join('/');
+    if(key===this.key)return;
+    this.key=key;
+    this.grass.count=this.stones.count=0;
+    const shape=new THREE.Object3D();
+    const color=new THREE.Color();
+    function place(mesh,tint,x,y,z,w,h,d,tilt=0) {
+      shape.position.set(x,y,z);
+      shape.scale.set(w,h,d);
+      shape.rotation.set(0,x*33,tilt);
+      shape.updateMatrix();
+      mesh.setMatrixAt(mesh.count,shape.matrix);
+      mesh.setColorAt(mesh.count++,color.set(tint));
+    }
+    for(let j=cz-1;j<=cz+1;j++)for(let i=cx-1;i<=cx+1;i++){
+      if(i<1 || j<1 || i>=width-1 || j>=width-1)continue;
+      const index=j*width+i;
+      const tile=tiles[index];
+      if(tile.biome==='Ocean')continue;
+      const sand=tile.biome==='Beach';
+      const rocky=sand || tile.biome==='Highland';
+      const rand=random(seed ^ Math.imul(index,0x2c1b3c6d));
+      for(let k=0;k<135;k++){
+        const dx=rand()-.5, dz=rand()-.5;
+        if(Math.hypot(dx,dz)<(tile.spring?.26:.053))continue;
+        const x=i-center+dx, z=j-center+dz;
+        const y=view.groundAt(x,z);
+        if(y<.012)continue;
+        const size=(.055+rand()*.145)*view.metre;
+        if(rocky || rand()<.15) {
+          const tint=sand ? (rand()<.5?'#cdac77':'#f2d6aa') : (rand()<.5?'#8b846e':'#bbb59a');
+          place(this.stones,tint,x,y,z,size,size*.57,size*.76);
+          place(this.stones,tint,x+size*1.38,view.groundAt(x+size*1.38,z),z,size*.42,size*.29,size*.46);
+        } else {
+          const h=size*1.7;
+          const tint=rand()<.3?'#c2cc56':rand()<.5?'#86af42':'#699340';
+          for(let side=-1;side<=1;side++){
+            const bx=x+side*size*.46;
+            place(this.grass,tint,bx,view.groundAt(bx,z)+h*.32,z,size*.23,h,size*.28,-side*.5);
+          }
+          if(rand()<.13)place(this.stones,rand()<.55?'#fff8ca':'#ffaf22',x,y+h*.8,z,size*.32,size*.25,size*.32);
+        }
+      }
+    }
+    for(const mesh of [this.grass,this.stones]){
+      mesh.instanceMatrix.needsUpdate=true;
+      if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
+    }
   }
 }
