@@ -29,6 +29,7 @@ struct Options {
     train: Option<PathBuf>,
     generations: usize,
     radius: f32,
+    units: usize,
     view: View,
     brain: Option<PathBuf>,
 }
@@ -45,6 +46,7 @@ fn options() -> Result<Option<Options>, String> {
         train: None,
         generations: 50,
         radius: 0.9,
+        units: 219,
         view: View::Full,
         brain: None,
     };
@@ -53,7 +55,7 @@ fn options() -> Result<Option<Options>, String> {
         let arg = arg.to_str().ok_or("Invalid option encoding")?;
         if arg == "--help" || arg == "-h" {
             println!(
-                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--radius R] [--view full|present|glimpses|steer]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --seed sets its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then. steer gives it only its surroundings and its last step, and it chooses every step itself. It learns from a hand-written teacher, and --generations sets the teaching rounds.\n--brain runs an experiment with a trained brain. Without --ticks it needs a steer brain, opens a live page of the island and the brain, and saves nothing.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
+                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--units N] [--radius R] [--view full|present|glimpses|steer]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --units sets its size, --seed its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then. steer gives it only its surroundings and its last step, and it chooses every step itself. It learns from a hand-written teacher, and --generations sets the teaching rounds.\n--brain runs an experiment with a trained brain. Without --ticks it needs a steer brain, opens a live page of the island and the brain, and saves nothing.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
             );
             return Ok(None);
         }
@@ -97,6 +99,13 @@ fn options() -> Result<Option<Options>, String> {
                     .ok()
                     .filter(|radius| (0.0..=2.0).contains(radius))
                     .ok_or("--radius must be between 0 and 2")?
+            }
+            "--units" => {
+                options.units = value
+                    .parse()
+                    .ok()
+                    .filter(|units| (10..=2000).contains(units))
+                    .ok_or("--units must be between 10 and 2000")?
             }
             "--view" => {
                 options.view = match value {
@@ -378,14 +387,31 @@ fn commit(request: Request, world: &mut World, save: &SaveFile, next: World) -> 
     json(request, world.snapshot())
 }
 
+// The average density of the 70 human networks at each size in the experiment plan. Real
+// networks keep about 22 links per region, so larger ones are sparser.
+fn network_density(units: usize) -> f32 {
+    match units {
+        68 => 0.268,
+        114 => 0.191,
+        219 => 0.11,
+        448 => 0.053,
+        1000 => 0.0216,
+        _ => (22.0 / (units - 1) as f32).min(1.0),
+    }
+}
+
 fn train_brain(path: &Path, options: &Options) -> Result<(), Box<dyn Error + Send + Sync>> {
-    // Similar size and connection density to the human networks in the experiment plan.
-    const UNITS: usize = 219;
-    const DENSITY: f32 = 0.11;
+    let density = network_density(options.units);
     const UNTRAINED: u32 = 10;
     let file = std::fs::File::create_new(path)?;
     let food = options.experiment.unwrap_or(0.006);
-    let start = Brain::random(UNITS, DENSITY, options.radius, options.seed, options.view);
+    let start = Brain::random(
+        options.units,
+        density,
+        options.radius,
+        options.seed,
+        options.view,
+    );
     let trained = if options.view == View::Steer {
         let taught = train::teach(&start, options.generations, options.seed, food);
         train::learn_foresight(&taught, food)
@@ -406,6 +432,7 @@ fn train_brain(path: &Path, options: &Options) -> Result<(), Box<dyn Error + Sen
         serde_json::to_string_pretty(&serde_json::json!({
             "seed": options.seed,
             "generations": options.generations,
+            "units": options.units,
             "radius": options.radius,
             "view": options.view,
             "food_share": food,

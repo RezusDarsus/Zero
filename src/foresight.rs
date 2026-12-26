@@ -59,8 +59,8 @@ impl Foresight {
     pub fn learn(lessons: &Diary, check: &Diary) -> Self {
         let units = lessons.units.len() / lessons.actions.len();
         let width = units + 1;
-        let mut weights = Vec::with_capacity(ACTIONS * STEER_SENSES * width);
-        for action in 0..ACTIONS {
+        // One independent fit per action.
+        let fit = &|action: usize| {
             let mut gram = vec![0.0; width * width];
             let mut targets = vec![0.0; STEER_SENSES * width];
             let mut row = vec![1.0; width];
@@ -80,8 +80,16 @@ impl Foresight {
                     }
                 }
             }
-            weights.extend(ridge(gram, &targets, width));
-        }
+            ridge(gram, &targets, width)
+        };
+        let weights = std::thread::scope(|scope| {
+            let fits: Vec<_> = (0..ACTIONS)
+                .map(|action| scope.spawn(move || fit(action)))
+                .collect();
+            fits.into_iter()
+                .flat_map(|fit| fit.join().expect("prediction thread failed"))
+                .collect()
+        });
         let mut foresight = Self {
             weights,
             spread: vec![1.0; STEER_SENSES],

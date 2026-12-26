@@ -97,8 +97,10 @@ function drawIsland() {
 function drawBrain() {
   const [ink, size] = prepare(brain);
   const units = state.brain?.units ?? [];
-  const n = 219;
-  if (!places.length) places = Array.from({ length: n }, (_, i) => {
+  const n = units.length || places.length || 219;
+  byId('size').textContent = units.length ? `, ${n.toLocaleString('en')} units` : '';
+  const small = Math.sqrt(219 / n);
+  if (places.length !== n) places = Array.from({ length: n }, (_, i) => {
     const r = Math.sqrt((i + .5) / n) * .47, a = i * 2.399963;
     return [.5 + r * Math.cos(a), .5 + r * Math.sin(a)];
   });
@@ -111,7 +113,7 @@ function drawBrain() {
   }
   for (let i = 0; i < n; i++) {
     const s = shift(i), to = s > 0 ? [217, 108, 20] : [31, 111, 156], m = Math.abs(s);
-    ink.beginPath(); ink.arc(places[i][0] * size, places[i][1] * size, size * .0125 + m * size * .006, 0, 7);
+    ink.beginPath(); ink.arc(places[i][0] * size, places[i][1] * size, (size * .0125 + m * size * .006) * small, 0, 7);
     ink.fillStyle = `rgb(${[222, 229, 221].map((c, k) => c + (to[k] - c) * m).join(',')})`;
     ink.fill(); ink.strokeStyle = '#6f8479'; ink.lineWidth = .6; ink.stroke();
   }
@@ -264,7 +266,7 @@ function reaction(kind, frames, done) {
     vanish: 'In step 5 all the food around it was gone. In the copy, the food stayed.',
     giant: 'It has no sense for a giant, so the giant does not exist for this brain.',
   }[kind];
-  byId('odd-result').innerHTML = `<strong>${start ? 'When it disappeared' : 'First step'}: ${changed} of 219 units changed clearly.</strong> ${story}
+  byId('odd-result').innerHTML = `<strong>${start ? 'When it disappeared' : 'First step'}: ${changed} of ${a.brain.units.length.toLocaleString('en')} units changed clearly.</strong> ${story}
     <table><tr><th>With it</th>${row('with')}</tr><tr><th>Without it</th>${row('without')}</tr>
     <tr><th>Surprise with it</th>${shocks('with')}</tr><tr><th>Surprise without it</th>${shocks('without')}</tr></table>
     Surprise above 1 (red) is rare in normal life.<br>
