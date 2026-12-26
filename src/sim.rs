@@ -1,5 +1,5 @@
 use crate::cognition::{Decision, EpisodeKind, Intent, Mind, Observation, Personality, Resource};
-use crate::controller::{Brain, Choice, SENSES};
+use crate::controller::{Brain, Choice, SENSES, STEER_SENSES, View};
 use crate::culture::{Culture, CultureView, Task, Work, Workshop};
 use crate::evolution::{Genome, Speech};
 use crate::society::{ADULT_AGE, Life, Society, SocietyView, TICKS_PER_AGE_YEAR};
@@ -231,6 +231,26 @@ pub struct Map<'a> {
     pub tiles: &'a [Tile],
 }
 
+// A brain's activity, and the direction of its last step until it is sensed.
+#[derive(Clone, Default)]
+struct BrainState {
+    units: Vec<f32>,
+    moved: Option<usize>,
+}
+
+// How far a steering brain sees, in steps. Hand-written walkers with this sight lived about
+// twice as long when they could remember places, so memory is worth having.
+const STEER_SIGHT: usize = 3;
+
+fn direction(from: usize, to: usize) -> usize {
+    match to as isize - from as isize {
+        1 => 0,
+        -1 => 2,
+        step if step > 0 => 1,
+        _ => 3,
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct World {
     seed: u32,
@@ -257,7 +277,7 @@ pub struct World {
     #[serde(skip)]
     brain: Option<Arc<Brain>>,
     #[serde(skip)]
-    brain_states: Vec<Vec<f32>>,
+    brain_states: Vec<BrainState>,
     #[serde(skip)]
     visit_marks: Vec<u32>,
     #[serde(skip)]
@@ -357,12 +377,58 @@ impl World {
     }
 
     pub fn set_brain(&mut self, brain: Option<Arc<Brain>>) {
-        self.brain_states = vec![Vec::new(); self.agents.len()];
+        self.brain_states = vec![BrainState::default(); self.agents.len()];
         self.brain = brain;
+    }
+
+    // What a steering brain senses. Nothing here comes from the agent's place memory.
+    fn surroundings(&mut self, id: usize, conditions: &Conditions) -> [f32; STEER_SENSES] {
+        let from = self.agents[id].position;
+        let food = self.route(from, STEER_SIGHT, |world, i| world.food[i] >= 1.0);
+        let water = self.route(from, STEER_SIGHT, |world, i| world.tiles[i].spring);
+        let agent = &self.agents[id];
+        let mut senses = [0.0; STEER_SENSES];
+        senses[..11].copy_from_slice(&[
+            1.0,
+            agent.hunger,
+            agent.thirst,
+            agent.fatigue,
+            agent.health,
+            conditions.daylight,
+            conditions.temperature_c / 30.0,
+            f32::from(u8::from(agent.life.food_portion)),
+            f32::from(u8::from(agent.life.water_portion)),
+            f32::from(u8::from(self.food[from] >= 1.0)),
+            f32::from(u8::from(self.tiles[from].spring)),
+        ]);
+        // Nearest visible food and water: closeness, in the direction of the first step.
+        for (offset, route) in [(11, food), (15, water)] {
+            if let Some(route) = route {
+                senses[offset + direction(from, route.next)] =
+                    1.0 - route.length as f32 / (STEER_SIGHT + 1) as f32;
+            }
+        }
+        for way in 0..4 {
+            if self.step_from(from, way).is_none() {
+                senses[19 + way] = 1.0;
+            }
+        }
+        if let Some(way) = self.brain_states[id].moved.take() {
+            senses[23 + way] = 1.0;
+        }
+        senses
+    }
+
+    fn step_from(&self, from: usize, way: usize) -> Option<usize> {
+        neighbors(from).find(|&i| direction(from, i) == way && self.tiles[i].walkable())
     }
 
     fn choose(&mut self, id: usize, conditions: &Conditions) -> Option<Choice> {
         let brain = self.brain.clone()?;
+        if brain.view() == View::Steer {
+            let senses = self.surroundings(id, conditions);
+            return Some(brain.think(&senses, &mut self.brain_states[id].units));
+        }
         let from = self.agents[id].position;
         let near = |route: Option<Route>, radius: usize| {
             route.map_or(0.0, |r| 1.0 - r.length as f32 / (radius + 1) as f32)
@@ -397,8 +463,8 @@ impl World {
         let mut rng = Rng::new(
             self.seed ^ (self.tick as u32).rotate_left(13) ^ (id as u32).wrapping_mul(0x9e37_79b1),
         );
-        brain.view.apply(&mut senses, &mut rng);
-        Some(brain.think(&senses, &mut self.brain_states[id]))
+        brain.view().apply(&mut senses, &mut rng);
+        Some(brain.think(&senses, &mut self.brain_states[id].units))
     }
 
     // Ticks lived by the founders, divided by the most they could have lived.
@@ -881,6 +947,20 @@ impl World {
             return;
         }
 
+        if let Some(Choice::Move(way)) = choice {
+            agent.activity = Activity::Exploring;
+            agent.mind.decide(self.tick, Intent::ExploreNew, None);
+            // Walking into the sea or the edge of the map leaves the agent where it was.
+            if let Some(next) = self.step_from(position, way) {
+                let agent = &mut self.agents[id];
+                agent.previous = Some(position);
+                agent.position = next;
+                agent.distance_m += self.meters_per_cell;
+                self.brain_states[id].moved = Some(way);
+            }
+            return;
+        }
+
         let caution = agent.mind.personality.caution;
         let water_threshold = 0.60 - 0.14 * caution;
         let food_threshold = 0.64 - 0.14 * caution;
@@ -888,7 +968,7 @@ impl World {
             match choice {
                 Choice::Food => Some(Resource::Food),
                 Choice::Water => Some(Resource::Water),
-                Choice::Rest | Choice::Explore => None,
+                Choice::Rest | Choice::Explore | Choice::Move(_) => None,
             }
         } else if agent.thirst > water_threshold
             && (agent.thirst + 0.09 >= agent.hunger || agent.hunger <= food_threshold)
@@ -1167,7 +1247,7 @@ mod tests {
     #[test]
     fn a_brain_replaces_the_rules_and_exhaustion_has_a_cost() {
         // With blank output weights a brain always picks its first choice, food.
-        let blank = Arc::new(Brain::random(10, 0.3, 0.9, 1));
+        let blank = Arc::new(Brain::random(10, 0.3, 0.9, 1, View::Full));
         let act = |mut world: World, brain: Option<Arc<Brain>>, fatigue: f32| {
             world.set_brain(brain);
             let agent = &mut world.agents[0];
@@ -1181,6 +1261,58 @@ mod tests {
         assert_eq!(act(test(), Some(blank), 0.8).0, Activity::SeekingFood);
         assert!(act(test(), None, 1.0).1 < 1.0);
         assert_eq!(act(World::new(7, 20), None, 1.0).1, 1.0);
+    }
+
+    #[test]
+    fn a_steering_brain_moves_itself_and_gets_no_remembered_places() {
+        let mut world = World::new_experiment(7, 20, 0.006);
+        // With blank output weights a brain always picks its first choice, a step to +x.
+        world.set_brain(Some(Arc::new(Brain::random(10, 0.3, 0.9, 1, View::Steer))));
+        let conditions = world.conditions();
+        let clear = |world: &World, i: usize| {
+            world.tiles[i].walkable() && !world.tiles[i].spring && world.food[i] < 1.0
+        };
+        let from = (0..world.tiles.len() - 1)
+            .find(|&i| clear(&world, i) && clear(&world, i + 1) && i % terrain::WIDTH < 60)
+            .unwrap();
+        world.agents[0].position = from;
+        let before = world.surroundings(0, &conditions);
+        assert_eq!(before[23..], [0.0; 4]);
+        for (resource, position) in [(Resource::Food, from + 1), (Resource::Water, from + 1)] {
+            world.agents[0].mind.observe(Observation {
+                tick: 0,
+                position,
+                resource,
+                biome: world.tiles[position].biome,
+                season: conditions.season_index,
+                success: true,
+                from_recall: false,
+            });
+        }
+        assert_eq!(world.surroundings(0, &conditions), before);
+
+        world.update_agent(0, &conditions);
+        assert_eq!(world.agents[0].position, from + 1);
+        assert_eq!(
+            world.surroundings(0, &conditions)[23..],
+            [1.0, 0.0, 0.0, 0.0]
+        );
+
+        // The sea blocks a step, and the brain can sense that.
+        let shore = (0..world.tiles.len())
+            .find(|&i| clear(&world, i) && world.step_from(i, 0).is_none())
+            .unwrap();
+        world.agents[0].position = shore;
+        assert_eq!(world.surroundings(0, &conditions)[19], 1.0);
+        world.update_agent(0, &conditions);
+        assert_eq!(world.agents[0].position, shore);
+        assert_eq!(world.surroundings(0, &conditions)[23..], [0.0; 4]);
+
+        // Visible food is sensed in the direction it lies.
+        world.agents[0].position = from;
+        world.food[from + 1] = 5.0;
+        let food = &world.surroundings(0, &conditions)[11..15];
+        assert!((food[0] - 0.75).abs() < 1e-6 && food[1..] == [0.0; 3]);
     }
 
     #[test]

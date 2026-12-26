@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn parallel_scores_match_single_runs() {
-        let brain = Brain::random(30, 0.2, 0.9, 1);
+        let brain = Brain::random(30, 0.2, 0.9, 1, crate::controller::View::Steer);
         let brains = [
             None,
             Some(Arc::new(brain.with_output(random_output(&brain, 1)))),

@@ -52,7 +52,7 @@ fn options() -> Result<Option<Options>, String> {
         let arg = arg.to_str().ok_or("Invalid option encoding")?;
         if arg == "--help" || arg == "-h" {
             println!(
-                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--radius R] [--view full|present|glimpses]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --seed sets its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then.\n--brain runs a headless experiment with a trained brain.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
+                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--radius R] [--view full|present|glimpses|steer]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --seed sets its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then. steer gives it only its surroundings and its last step, and it chooses every step itself.\n--brain runs a headless experiment with a trained brain.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
             );
             return Ok(None);
         }
@@ -102,7 +102,8 @@ fn options() -> Result<Option<Options>, String> {
                     "full" => View::Full,
                     "present" => View::Present,
                     "glimpses" => View::Glimpses,
-                    _ => return Err("--view must be full, present or glimpses".into()),
+                    "steer" => View::Steer,
+                    _ => return Err("--view must be full, present, glimpses or steer".into()),
                 }
             }
             "--generations" => options.generations = value.parse().map_err(invalid)?,
@@ -299,8 +300,7 @@ fn train_brain(path: &Path, options: &Options) -> Result<(), Box<dyn Error + Sen
     const UNTRAINED: u32 = 10;
     let file = std::fs::File::create_new(path)?;
     let food = options.experiment.unwrap_or(0.006);
-    let mut start = Brain::random(UNITS, DENSITY, options.radius, options.seed);
-    start.view = options.view;
+    let start = Brain::random(UNITS, DENSITY, options.radius, options.seed, options.view);
     let trained = train::train(&start, options.generations, options.seed, food);
     serde_json::to_writer(io::BufWriter::new(file), &trained)?;
 

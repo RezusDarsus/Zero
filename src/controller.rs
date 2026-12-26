@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 
 pub const SENSES: usize = 13;
-pub const CHOICES: usize = 4;
+pub const STEER_SENSES: usize = 27;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -13,6 +13,8 @@ pub enum Choice {
     Water,
     Rest,
     Explore,
+    /// One step: 0 is +x, 1 is +y, 2 is -x and 3 is -y.
+    Move(usize),
 }
 
 /// What the brain can sense at each moment.
@@ -25,14 +27,33 @@ pub enum View {
     Present,
     /// No remembered places, and each other sense appears only now and then.
     Glimpses,
+    /// Only its surroundings and its own last step. It chooses every step itself.
+    Steer,
 }
 
 // One tick in eight on average, independently for each sense.
 const GLIMPSE: f32 = 0.125;
 
 impl View {
+    pub fn senses(self) -> usize {
+        if self == Self::Steer {
+            STEER_SENSES
+        } else {
+            SENSES
+        }
+    }
+
+    pub fn choices(self) -> &'static [Choice] {
+        use Choice::*;
+        if self == Self::Steer {
+            &[Move(0), Move(1), Move(2), Move(3), Rest]
+        } else {
+            &[Food, Water, Rest, Explore]
+        }
+    }
+
     pub fn apply(self, senses: &mut [f32; SENSES], rng: &mut Rng) {
-        if self == Self::Full {
+        if matches!(self, Self::Full | Self::Steer) {
             return;
         }
         senses[9] = 0.0;
@@ -51,7 +72,7 @@ impl View {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Brain {
     #[serde(default)]
-    pub view: View,
+    view: View,
     pub units: usize,
     // Connections into unit i are links[starts[i]..starts[i + 1]], as (source, weight).
     starts: Vec<usize>,
@@ -61,8 +82,12 @@ pub struct Brain {
 }
 
 impl Brain {
+    pub fn view(&self) -> View {
+        self.view
+    }
+
     /// Symmetric, positive wiring with random placement, scaled to a spectral radius.
-    pub fn random(units: usize, density: f32, radius: f32, seed: u32) -> Self {
+    pub fn random(units: usize, density: f32, radius: f32, seed: u32, view: View) -> Self {
         let mut rng = Rng::new(seed ^ 0x51ed_270b);
         let mut wiring = vec![0.0; units * units];
         for i in 0..units {
@@ -74,10 +99,10 @@ impl Brain {
                 }
             }
         }
-        Self::from_wiring(units, &wiring, radius, seed)
+        Self::from_wiring(units, &wiring, radius, seed, view)
     }
 
-    pub fn from_wiring(units: usize, wiring: &[f32], radius: f32, seed: u32) -> Self {
+    pub fn from_wiring(units: usize, wiring: &[f32], radius: f32, seed: u32, view: View) -> Self {
         assert_eq!(wiring.len(), units * units);
         let scale = match spectral_radius(units, wiring) {
             r if r > 0.0 => radius / r,
@@ -96,12 +121,14 @@ impl Brain {
         }
         let mut rng = Rng::new(seed ^ 0x2f6b_14c9);
         Self {
-            view: View::Full,
+            view,
             units,
             starts,
             links,
-            input: (0..units * SENSES).map(|_| rng.unit() - 0.5).collect(),
-            output: vec![0.0; CHOICES * units],
+            input: (0..units * view.senses())
+                .map(|_| rng.unit() - 0.5)
+                .collect(),
+            output: vec![0.0; view.choices().len() * units],
         }
     }
 
@@ -119,11 +146,13 @@ impl Brain {
             && self.starts.is_sorted()
             && self.starts[self.units] == self.links.len()
             && self.links.iter().all(|&(j, _)| (j as usize) < self.units)
-            && self.input.len() == self.units * SENSES
-            && self.output.len() == self.units * CHOICES
+            && self.input.len() == self.units * self.view.senses()
+            && self.output.len() == self.units * self.view.choices().len()
     }
 
-    pub fn think(&self, senses: &[f32; SENSES], state: &mut Vec<f32>) -> Choice {
+    pub fn think(&self, senses: &[f32], state: &mut Vec<f32>) -> Choice {
+        let width = self.view.senses();
+        assert_eq!(senses.len(), width);
         state.resize(self.units, 0.0);
         let next: Vec<f32> = (0..self.units)
             .map(|i| {
@@ -131,16 +160,14 @@ impl Brain {
                     .iter()
                     .map(|&(j, weight)| weight * state[j as usize])
                     .sum();
-                let sensed = dot(&self.input[i * SENSES..(i + 1) * SENSES], senses);
+                let sensed = dot(&self.input[i * width..(i + 1) * width], senses);
                 (recurrent + sensed).tanh()
             })
             .collect();
         *state = next;
-        let mut best = (Choice::Food, f32::NEG_INFINITY);
-        for (choice, weights) in [Choice::Food, Choice::Water, Choice::Rest, Choice::Explore]
-            .into_iter()
-            .zip(self.output.chunks_exact(self.units))
-        {
+        let choices = self.view.choices();
+        let mut best = (choices[0], f32::NEG_INFINITY);
+        for (&choice, weights) in choices.iter().zip(self.output.chunks_exact(self.units)) {
             let score = dot(weights, state);
             if score > best.1 {
                 best = (choice, score);
@@ -209,7 +236,7 @@ mod tests {
 
     #[test]
     fn wiring_is_scaled_and_symmetric() {
-        let brain = Brain::random(60, 0.11, 0.9, 3);
+        let brain = Brain::random(60, 0.11, 0.9, 3, View::Steer);
         assert!(brain.valid());
         let mut wiring = vec![0.0; 60 * 60];
         for i in 0..60 {
@@ -232,9 +259,9 @@ mod tests {
             brain.think(&[0.5; SENSES], &mut state);
             state
         };
-        let wired = Brain::random(40, 0.2, 0.9, 5);
+        let wired = Brain::random(40, 0.2, 0.9, 5, View::Full);
         assert_ne!(state_after(&wired, 0.0), state_after(&wired, 1.0));
-        let unwired = Brain::from_wiring(40, &[0.0; 1600], 0.9, 5);
+        let unwired = Brain::from_wiring(40, &[0.0; 1600], 0.9, 5, View::Full);
         assert_eq!(state_after(&unwired, 0.0), state_after(&unwired, 1.0));
     }
 }
