@@ -1,8 +1,46 @@
 # Experiment plan: does human brain wiring help simulated agents survive?
 
-Version 6, 26 December 2026. Status: draft. Values marked **[pilot]** are set during the pilot and then frozen.
+Version 7, 26 December 2026. Status: draft. Values marked **[pilot]** are set during the pilot and then frozen.
 
-**Changed from version 5:** the network now chooses every step itself and learns from a hand-written teacher. Over 8 pairs of networks, wiring still gives no clear benefit. The likely reason is that its memory is shorter than the trips on this island (section 8.1).
+**Changed from version 6:** added the progress summary and must-do list below, and the first test of surprise changing behaviour (section 11).
+
+## Progress and must-do list
+
+**No human wiring has been tested yet.** Every network so far uses random wiring. The scans are downloaded and checked, but not connected to the agents.
+
+### Done
+
+| Part | Result |
+|---|---|
+| Island | Survival experiment mode with scarce places for food. Results repeat exactly |
+| Brain data | Wiring of 70 people downloaded and checked, 69 usable at 219 regions |
+| Trainable network | Learns to survive: 47% against 3-4% untrained, when it only picks goals |
+| Memory tests | No clear benefit from wiring. The body still remembered places, so the tests could not work |
+| Steering network | Chooses every step: about 25% against 3% untrained |
+| Wiring against no wiring | +1.1 points over 8 pairs (95% range -0.4 to +2.7). Not proven |
+| Unusual things and surprise | Networks predict their next senses, and large mistakes are shown as surprise |
+| Reactions to surprise | Hand-written. Moving away lowers survival, the others show no clear effect |
+| Live page | Shows one island, the network's activity, its choices and its surprise |
+
+### Must do for the paper, in this order
+
+- [ ] **1. Finish the size test:** 219 against 1,000 units, 4 pairs each.
+- [ ] **2. Make memory matter:** shorten trips, check with the hand-written walkers, then train 8 new pairs. **Continue only if wiring clearly helps.**
+- [ ] **3. Search the literature fully** before claiming that anything is new.
+- [ ] **4. Match region names** to the Lausanne atlas and decide which regions receive which senses.
+- [ ] **5. Build the human, rewired and shuffled networks**, with tests for connection counts and strengths.
+- [ ] **6. Find a supervisor or researcher** to review the plan before it is frozen.
+- [ ] **7. Pilot with 9 people.** Fix the training method, budget and smallest difference that matters.
+- [ ] **8. Freeze and register the plan**, for example on OSF.
+- [ ] **9. Run the main study once** with the other 60 people, on unused worlds.
+- [ ] **10. Write the paper**, publish code and results, and make a one-page summary for applications.
+
+### Useful, but not needed for the paper
+
+- Let the network learn how to react to surprise, instead of using our rules.
+- Set the surprise limit better (section 11).
+- Teaching between agents, rituals and open-ended invention (section 11).
+- Real human neurons from H01 (section 9).
 
 ## 1. Question
 
@@ -270,7 +308,7 @@ Start it only after the main study's pilot works. A result from one person's tis
 
 ## 11. Later studies
 
-**Surprise (first version built).** After training, each steering brain also learns to predict its next senses from its activity and its choice. Surprise is the size of the mistake. It only observes and does not change behaviour. First check with one brain and random wiring, on 60 agents in 3 worlds, during the first day:
+**Surprise (first version built).** After training, each steering brain also learns to predict its next senses from its activity and its choice. Surprise is the size of the mistake. By default it only observes. First check with one brain and random wiring, on 60 agents in 3 worlds, during the first day:
 
 | Shown to the agent | Agents above the limit | Same agents without it | Median surprise, 1 = limit |
 |---|---:|---:|---:|
@@ -280,6 +318,17 @@ Start it only after the main study's pilot works. A result from one person's tis
 | All surrounding food disappears | 100% | 85% | 3.2 (1.2 without) |
 
 The limit was set so that 1% of moments in the check lives exceed it. In five new worlds, 3.2% did during the first two days, so it needs better calibration before use in a study. In the last row, the food was itself unusual, which explains the 85%. These numbers do not show that agents feel anything.
+
+**Reactions to surprise (first version built).** With `--reaction`, surprise above the limit takes over the next two steps. The reactions are hand-written, not learned, and agents get used to repeated surprises. One steering brain, in 40 calibration worlds:
+
+| Reaction | Survival | Difference from none (95% range across worlds) |
+|---|---:|---:|
+| None | 29.8% | |
+| Stop and rest | 28.6% | -1.2 points (-4.9 to +2.5) |
+| Move towards it | 28.6% | -1.2 points (-2.7 to +0.3) |
+| Move away from it | 22.5% | -7.3 points (-10.1 to -4.5) |
+
+Moving away is clearly worse for this brain, probably because surprises here are often food or water coming into view. Repeat this with more brains before drawing a general conclusion.
 
 - **Does brain structure matter less when agents can teach each other?** This would use the island's families and teaching.
 - **Can false beliefs become shared rituals?** This needs events the agents can't explain and a way to learn mistaken causes.
