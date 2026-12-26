@@ -57,6 +57,15 @@ cargo run --release -- --seed 42 --agents 50 --ticks 16128
 
 `--ticks` runs without a browser and prints a JSON summary with population, consumption, distance traveled, final conditions, and learning, society, and culture outcomes. Add `--save FILE` to resume an existing checkpoint or save a new run. There are 144 ticks per day and 28 days per season, so this command advances one full seasonal cycle. A seed and population produce repeatable runs with the same build and tick inputs. Use `--help` to see all options. The browser server binds to localhost and saves after each advance.
 
+## Watch a brain live
+
+Train a steering brain, then open its page at http://127.0.0.1:8790. It shows the island and the senses, activity and choice of the inhabitant you select. Nothing is saved.
+
+```powershell
+cargo run --release -- --train steer.json --view steer --generations 12
+cargo run --release -- --experiment 0.006 --agents 20 --seed 2001 --port 8790 --brain steer.json
+```
+
 ## Model
 
 - The grid resolves the coast, forests, meadows, highlands, and freshwater springs. Cell size is calculated from the seed’s connected land area to give 1 km² of land.

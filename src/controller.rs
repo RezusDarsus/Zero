@@ -202,6 +202,17 @@ impl Brain {
 
     /// The choice with the highest score for this activity.
     pub fn choose(&self, state: &[f32]) -> Choice {
+        let mut best = (self.view.choices()[0], f32::NEG_INFINITY);
+        for (&choice, score) in self.view.choices().iter().zip(self.scores(state)) {
+            if score > best.1 {
+                best = (choice, score);
+            }
+        }
+        best.0
+    }
+
+    /// One score per choice, in the order of the view's choices.
+    pub fn scores(&self, state: &[f32]) -> Vec<f32> {
         let layer;
         let read = if self.hidden.is_empty() {
             state
@@ -209,15 +220,25 @@ impl Brain {
             layer = hidden_layer(&self.hidden, state);
             &layer[..]
         };
-        let choices = self.view.choices();
-        let mut best = (choices[0], f32::NEG_INFINITY);
-        for (&choice, weights) in choices.iter().zip(self.output.chunks_exact(read.len())) {
-            let score = dot(weights, read);
-            if score > best.1 {
-                best = (choice, score);
-            }
-        }
-        best.0
+        self.output
+            .chunks_exact(read.len())
+            .map(|weights| dot(weights, read))
+            .collect()
+    }
+
+    /// The strongest connections as (unit, unit, weight), each pair once.
+    pub fn strongest_links(&self, count: usize) -> Vec<(usize, u32, f32)> {
+        let mut links: Vec<_> = (0..self.units)
+            .flat_map(|i| {
+                self.links[self.starts[i]..self.starts[i + 1]]
+                    .iter()
+                    .filter(move |link| (link.0 as usize) < i && link.1 != 0.0)
+                    .map(move |&(j, weight)| (i, j, weight))
+            })
+            .collect();
+        links.sort_by(|a, b| b.2.abs().total_cmp(&a.2.abs()));
+        links.truncate(count);
+        links
     }
 }
 

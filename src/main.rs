@@ -52,7 +52,7 @@ fn options() -> Result<Option<Options>, String> {
         let arg = arg.to_str().ok_or("Invalid option encoding")?;
         if arg == "--help" || arg == "-h" {
             println!(
-                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--radius R] [--view full|present|glimpses|steer]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --seed sets its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then. steer gives it only its surroundings and its last step, and it chooses every step itself. It learns from a hand-written teacher, and --generations sets the teaching rounds.\n--brain runs a headless experiment with a trained brain.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
+                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--radius R] [--view full|present|glimpses|steer]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --seed sets its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then. steer gives it only its surroundings and its last step, and it chooses every step itself. It learns from a hand-written teacher, and --generations sets the teaching rounds.\n--brain runs an experiment with a trained brain. Without --ticks it needs a steer brain, opens a live page of the island and the brain, and saves nothing.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
             );
             return Ok(None);
         }
@@ -114,10 +114,8 @@ fn options() -> Result<Option<Options>, String> {
     if !(20..=50).contains(&options.agents) {
         return Err("--agents must be between 20 and 50".into());
     }
-    if options.brain.is_some()
-        && (options.experiment.is_none() || options.ticks.is_none() || options.save.is_some())
-    {
-        return Err("--brain requires --experiment and --ticks, without --save".into());
+    if options.brain.is_some() && (options.experiment.is_none() || options.save.is_some()) {
+        return Err("--brain requires --experiment, without --save".into());
     }
     if options.port == 0 {
         return Err("--port must be greater than zero".into());
@@ -279,6 +277,77 @@ fn serve(request: Request, world: &mut World, save: &SaveFile) -> io::Result<()>
     }
 }
 
+// The live brain page. The world stays in memory only.
+fn serve_live(request: Request, world: &mut World, brain: &Arc<Brain>) -> io::Result<()> {
+    let path = request.url().to_owned();
+    let error =
+        |request, code, message: &str| send(request, code, "text/plain; charset=utf-8", message);
+    let live = |world: &World, id: &str| {
+        id.parse::<usize>()
+            .ok()
+            .filter(|&id| id < world.snapshot().agents.len())
+            .map(|id| world.live(id))
+    };
+    if request.method() == &Method::Get {
+        if let Some(id) = path.strip_prefix("/api/live/") {
+            return match live(world, id) {
+                Some(state) => json(request, state),
+                None => error(request, 404, "Inhabitant not found"),
+            };
+        }
+        let html = "text/html; charset=utf-8";
+        let script = "text/javascript; charset=utf-8";
+        return match path.as_str() {
+            "/" => send(
+                request,
+                200,
+                html,
+                include_bytes!("../web/brain.html").as_slice(),
+            ),
+            "/brain.js" => send(
+                request,
+                200,
+                script,
+                include_bytes!("../web/brain.js").as_slice(),
+            ),
+            "/style.css" => send(
+                request,
+                200,
+                "text/css; charset=utf-8",
+                include_bytes!("../web/style.css").as_slice(),
+            ),
+            "/api/map" => json(request, world.map()),
+            "/api/links" => json(request, brain.strongest_links(400)),
+            _ => error(request, 404, "Page not found"),
+        };
+    }
+    let allowed = request
+        .headers()
+        .iter()
+        .any(|header| header.field.equiv("X-Genesis-Control") && header.value.as_str() == "1");
+    if request.method() != &Method::Post || !allowed {
+        return error(request, 403, "Control header required");
+    }
+    if let Some((ticks, id)) = path
+        .strip_prefix("/api/live-step/")
+        .and_then(|part| part.split_once('/'))
+        && let Some(ticks) = ticks.parse().ok().filter(|n| (1..=144).contains(n))
+        && live(world, id).is_some()
+    {
+        world.advance(ticks);
+        return json(request, live(world, id));
+    }
+    if let Some(seed) = path
+        .strip_prefix("/api/live-reset/")
+        .and_then(|part| part.parse().ok())
+    {
+        *world = world.restart(seed);
+        world.set_brain(Some(brain.clone()));
+        return json(request, world.live(0));
+    }
+    error(request, 400, "Invalid simulation command")
+}
+
 fn commit(request: Request, world: &mut World, save: &SaveFile, next: World) -> io::Result<()> {
     if let Err(error) = save.write(&next) {
         eprintln!("Checkpoint write failed: {error}");
@@ -342,9 +411,7 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
         return train_brain(path, &options);
     }
     let save_path = options.save.or_else(|| {
-        options
-            .ticks
-            .is_none()
+        (options.ticks.is_none() && options.brain.is_none())
             .then(|| PathBuf::from(format!(".genesis/world-{}.json", options.port)))
     });
     let save = save_path.map(SaveFile::open).transpose()?;
@@ -364,15 +431,21 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             None => World::new(options.seed, options.agents),
         },
     };
-    if let Some(ticks) = options.ticks {
-        if let Some(path) = &options.brain {
+    let brain = match &options.brain {
+        Some(path) => {
             let brain: Brain =
                 serde_json::from_reader(io::BufReader::new(std::fs::File::open(path)?))?;
             if !brain.valid() {
                 return Err("Invalid brain file".into());
             }
-            world.set_brain(Some(Arc::new(brain)));
+            Some(Arc::new(brain))
         }
+        None => None,
+    };
+    if brain.is_some() {
+        world.set_brain(brain.clone());
+    }
+    if let Some(ticks) = options.ticks {
         let initial_population = world.society().founders;
         world.advance(ticks);
         if let Some(save) = &save {
@@ -414,6 +487,22 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
             });
         }
         println!("{}", serde_json::to_string_pretty(&summary)?);
+        return Ok(());
+    }
+    if let Some(brain) = brain {
+        if brain.view() != View::Steer {
+            return Err("The live page needs a brain trained with --view steer".into());
+        }
+        let server = Server::http(("127.0.0.1", options.port))?;
+        println!(
+            "The live brain is ready at http://127.0.0.1:{}",
+            options.port
+        );
+        for request in server.incoming_requests() {
+            if let Err(error) = serve_live(request, &mut world, &brain) {
+                eprintln!("Request failed: {error}");
+            }
+        }
         return Ok(());
     }
     let server = Server::http(("127.0.0.1", options.port))?;

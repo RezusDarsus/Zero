@@ -1,8 +1,8 @@
 # Experiment plan: does human brain wiring help simulated agents survive?
 
-Version 5, 26 December 2026. Status: draft. Values marked **[pilot]** are set during the pilot and then frozen.
+Version 6, 26 December 2026. Status: draft. Values marked **[pilot]** are set during the pilot and then frozen.
 
-**Changed from version 4:** two memory tests were run and wiring still shows no effect. The cause was found in the code: the body remembers places and walks to them for the network. Step 5 now moves that job to the network (section 8.1).
+**Changed from version 5:** the network now chooses every step itself and learns from a hand-written teacher. Over 8 pairs of networks, wiring still gives no clear benefit. The likely reason is that its memory is shorter than the trips on this island (section 8.1).
 
 ## 1. Question
 
@@ -119,7 +119,7 @@ When total food is cut, even perfect knowledge doesn't help, so no brain could s
 
 ## 6. Training and computing budget
 
-Train output weights with one evolution strategy, using identical settings for A–D. Starting budget: 50 generations × 32 candidates × 2 worlds = 3,200 runs per training **[pilot]**.
+**To be revised.** Steering networks learn much faster from a teacher (section 8.1), so the final method and budget must be chosen again before step 8. The earlier plan was: train output weights with one evolution strategy, using identical settings for A–D. Starting budget: 50 generations × 32 candidates × 2 worlds = 3,200 runs per training **[pilot]**.
 
 **People:** 9 for the pilot and the other 60 for the main study, chosen at random before any agent results exist.
 
@@ -164,7 +164,7 @@ That is roughly **2.5 days** with all 6 cores fully used, excluding testing, fai
 | **2. Brain data: done** | File is in `data/connectomes/`, outside Git | Passed, with the limits in section 2 |
 | **3. Harder world: done** | `--experiment` mode added | Passed. Group E scores 47%, results repeat exactly, and normal mode is unchanged |
 | **4. Controller: done** | `src/controller.rs` and `src/train.rs` added | Passed. Trained 47%, untrained 3–4% (section 8.1) |
-| **5. Make wiring matter: not passed yet** | Two limited-sense tests failed. Next: the network chooses the direction and the body no longer remembers places for it (section 8.1) | Trained networks with random wiring clearly beat the same networks without wiring |
+| **5. Make wiring matter: not passed yet** | The network now chooses every step, but wiring gives no clear benefit yet. Next: shorter trips, so the needed memory fits the network (section 8.1) | Trained networks with random wiring clearly beat the same networks without wiring |
 | **6. Networks** | Build groups A–C | Tests confirm connection counts, strengths and spectral radius |
 | **7. Pilot** | Run 9 people. Set every **[pilot]** value | Cost is affordable and scores avoid 0% and 100% |
 | **8. Freeze** | Register the plan publicly, for example on OSF, and tag the code | Dated before the main run |
@@ -204,13 +204,37 @@ The standard error is across trainings. Three trainings per group can only show 
 
 **Why the tests could not work.** The network only names a goal. When it chooses Food or Water, `resource_route` in `src/sim.rs` looks up the agent's remembered places and picks the route. If it finds none, the body explores on its own. Hiding remembered places from the senses did not take them away from the body, so these tests did not require the network to remember where things are.
 
+**Steering test**
+
+With `--view steer` the network chooses one of four directions or rest at every step. It senses its body, food and water within 3 steps, blocked ground and its own last step. Neither the network nor the body uses the agent's remembered places.
+
+*Is memory worth having here?* Hand-written walkers with the same sight, on 20 calibration worlds:
+
+| Walker | Survival |
+|---|---:|
+| No memory | 28% |
+| Remembers a place for 15 steps | 39% |
+| Remembers a place for good | 60% |
+
+*Training.* Survival-only training reached 15-17% in 11-15 minutes. Steering networks therefore learn to copy a hand-written walker that remembers places. The teacher acts only in the first of 12 rounds and never in tests. A layer of 64 units was added between the network and its choices, because the output has to combine signals. The recurrent wiring stays fixed. The paper must state that networks learn from a teacher.
+
+*Result.* Eight pairs, each pair with the same seed, scored on the 20 validation worlds:
+
+| | With wiring | Without wiring | Difference |
+|---|---:|---:|---:|
+| Average survival | 25.2% | 24.1% | +1.1 points (95% range -0.4 to +2.7) |
+
+**Gate not passed.** The range includes zero. Untrained networks score 3%.
+
+**Likely reason.** In one trained pair, the network matched the teacher every time food or water was visible, but only 77% of the time (74% without wiring) when it had to return to a place out of sight. Half of those places were last seen more than 42 steps earlier. In a separate check, random wiring kept a clear record of the path for only about 10-15 steps.
+
 **Next test**
 
-1. In network mode, stop the body from using remembered places and from exploring automatically.
-2. Let the network choose the direction to move, using only what is visible nearby.
-3. Compare with and without random wiring, with more trainings per group.
+1. Make trips shorter, for example with food and water closer together, until most returns need about 10-20 steps of memory.
+2. Check with the hand-written walkers that a short memory is clearly better than none.
+3. Repeat the eight pairs with new seeds.
 
-Choose the task on this basis only, before any human wiring is tested, so the task is not picked to favour human brains. Group E must then be described as having a place memory that the networks do not have.
+Choose the task on this basis only, before any human wiring is tested, so the task is not picked to favour human brains. Settings were tuned on the validation worlds, so the final test needs unused worlds. Group E has a place memory that the networks do not have, and this must be stated.
 
 **Repeat a run**
 
@@ -219,9 +243,11 @@ cargo run --release -- --train brain.json --seed 1
 cargo run --release -- --train no-wiring.json --seed 1 --radius 0
 cargo run --release -- --train present.json --seed 1 --view present
 cargo run --release -- --train glimpses.json --seed 1 --view glimpses
+cargo run --release -- --train steer.json --seed 1 --view steer --generations 12
+cargo run --release -- --train steer-no-wiring.json --seed 1 --view steer --generations 12 --radius 0
 ```
 
-One training took 4–6 minutes on 5 of 12 processor threads.
+One survival training took 4–6 minutes, and one steering training under 2 minutes, on 5 of 12 processor threads.
 
 ## 9. Second study: real human neurons
 

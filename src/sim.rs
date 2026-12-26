@@ -235,6 +235,8 @@ pub struct Map<'a> {
 #[derive(Clone, Default)]
 struct BrainState {
     units: Vec<f32>,
+    // What it sensed last, for the live page.
+    senses: Option<[f32; STEER_SENSES]>,
     moved: Option<usize>,
     // Used only by the teacher.
     heading: usize,
@@ -510,6 +512,7 @@ impl World {
         let brain = self.brain.clone()?;
         if brain.view() == View::Steer {
             let senses = self.surroundings(id, conditions);
+            self.brain_states[id].senses = Some(senses);
             let choice = brain.think(&senses, &mut self.brain_states[id].units);
             if self.lessons.is_none() {
                 return Some(choice);
@@ -675,6 +678,35 @@ impl World {
             events: &self.events,
             food: &self.food,
         }
+    }
+
+    /// Everything the live brain page shows, with the brain of one agent.
+    pub fn live(&self, id: usize) -> serde_json::Value {
+        let agents: Vec<_> = self
+            .agents
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "id": a.id, "name": a.name, "position": a.position, "activity": a.activity,
+                    "hunger": a.hunger, "thirst": a.thirst, "fatigue": a.fatigue,
+                    "health": a.health, "meals": a.meals, "drinks": a.drinks,
+                    "died_at": a.life.died_at,
+                })
+            })
+            .collect();
+        let food: Vec<_> = (0..AREA).filter(|&i| self.food[i] >= 1.0).collect();
+        let brain = self.brain.as_ref().zip(self.brain_states.get(id));
+        let brain = brain.map(|(brain, state)| {
+            let scores = (!state.units.is_empty()).then(|| brain.scores(&state.units));
+            serde_json::json!({
+                "agent": id, "units": state.units, "scores": scores,
+                "senses": state.senses.map(|s| s.to_vec()),
+            })
+        });
+        serde_json::json!({
+            "seed": self.seed, "tick": self.tick, "conditions": self.conditions(),
+            "survival": self.survival_score(), "agents": agents, "food": food, "brain": brain,
+        })
     }
 
     pub fn society(&self) -> &Society {
