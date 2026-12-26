@@ -8,6 +8,7 @@ const SIGHT = 3;
 const island = byId('island'), brain = byId('brain');
 const backdrop = document.createElement('canvas');
 let map, links, state, selected = 0, playing = true, busy = false, timer;
+let odd = null;
 let trail = [], usual = null, places = [];
 
 async function request(path, method = 'GET') {
@@ -64,6 +65,20 @@ function drawIsland() {
   // Sight is counted in steps, so it covers a diamond.
   ink.beginPath(); ink.moveTo(x, y - reach); ink.lineTo(x + reach, y); ink.lineTo(x, y + reach); ink.lineTo(x - reach, y); ink.closePath();
   ink.strokeStyle = '#fff'; ink.lineWidth = 1.5; ink.stroke();
+  if (odd?.kind === 'giant') {
+    const [gx, gy] = at(odd.from), r = cell * 2.2, away = gy > size / 2 ? -1 : 1;
+    const cy = gy + away * cell * 4;
+    ink.fillStyle = '#5b2a86'; ink.strokeStyle = '#fff'; ink.lineWidth = 2;
+    ink.beginPath(); ink.arc(gx, cy, r, 0, 7); ink.fill(); ink.stroke();
+    ink.fillStyle = '#ffe45c';
+    for (const side of [-1, 1]) { ink.beginPath(); ink.arc(gx + side * r * .38, cy - r * .15, r * .17, 0, 7); ink.fill(); }
+  }
+  if (odd?.kind === 'lure') {
+    const [dx, dy] = [[1, 0], [0, 1], [-1, 0], [0, -1]][odd.way], cx = x + dx * reach, cy = y + dy * reach;
+    ink.beginPath();
+    for (let k = 0; k < 16; k++) { const r = cell * (k % 2 ? .7 : 1.6), a = k * Math.PI / 8; ink.lineTo(cx + r * Math.cos(a), cy + r * Math.sin(a)); }
+    ink.closePath(); ink.fillStyle = '#ffd92e'; ink.fill(); ink.strokeStyle = '#7a4b00'; ink.lineWidth = 1.5; ink.stroke();
+  }
   dot(chosen.position, Math.max(5, cell * .62), chosen.activity === 'Dead' ? '#6b6f6c' : '#ffcc8a', '#000');
   ink.font = '700 13px "Trebuchet MS", system-ui, sans-serif';
   const label = ink.measureText(chosen.name).width + 10, left = Math.min(size - label - 2, Math.max(2, x - label / 2));
@@ -166,6 +181,10 @@ function show(next) {
   if (trail.at(-1) !== here) trail.push(here);
   trail = trail.slice(-40);
   drawIsland(); drawPanel(); drawBrain(); drawPeople();
+  byId('reset').disabled = false;
+  document.querySelectorAll('#people button').forEach(b => { b.disabled = false; });
+  const dead = state.agents[selected].activity === 'Dead';
+  document.querySelectorAll('[data-odd]').forEach(b => { b.disabled = dead; });
 }
 
 async function run(path, method) {
@@ -175,6 +194,56 @@ async function run(path, method) {
   catch (error) { setPlaying(false); byId('status').textContent = `Stopped: ${error.message}`; }
   finally { busy = false; }
 }
+
+// What the chosen one did in this step.
+function act(live) {
+  const a = live.agents[selected].activity;
+  if (a === 'Dead') return ['✕', 'dead'];
+  if (a === 'Eating') return ['eat', 'eat'];
+  if (a === 'Drinking') return ['drink', 'drink'];
+  const s = live.brain.scores, best = s.indexOf(Math.max(...s));
+  return best === 4 ? ['zz', 'rest'] : [['→', '↓', '←', '↑'][best], ways[best]];
+}
+
+function reaction(kind, frames, done) {
+  const row = side => frames.slice(0, done).map(f => {
+    const [mark, word] = act(f[side]), differs = side === 'with' && word !== act(f.without)[1];
+    return `<td class="${differs ? 'differs' : ''}" title="${word}">${mark}</td>`;
+  }).join('');
+  const { with: a, without: b } = frames[0];
+  const changed = a.brain.units.filter((u, i) => Math.abs(u - b.brain.units[i]) > .05).length;
+  const steps = frames.filter(f => act(f.with)[1] !== act(f.without)[1]).length;
+  const name = a.agents[selected].name;
+  const story = {
+    feast: 'It senses only the nearest food, so a hundred meals look the same as one.',
+    lure: 'The signal is about 7 times stronger than real food can be. There is no food there.',
+    giant: 'It has no sense for a giant, so the giant does not exist for this brain.',
+  }[kind];
+  byId('odd-result').innerHTML = `<strong>First step: ${changed} of 219 units changed clearly.</strong> ${story}
+    <table><tr><th>With it</th>${row('with')}</tr><tr><th>Without it</th>${row('without')}</tr></table>
+    ${done < frames.length ? 'Watching…' : steps ? `${name} acted differently in ${steps} of 12 steps (yellow).` : `${name} did exactly the same in all 12 steps.`}`;
+}
+
+async function showOddity(kind) {
+  setPlaying(false);
+  while (busy) await new Promise(r => setTimeout(r, 20));
+  busy = true;
+  lock();
+  try {
+    const shown = await request(`/api/live-odd/${kind}/${selected}`, 'POST');
+    odd = { kind, from: shown.from, way: shown.way };
+    for (let k = 0; k < shown.frames.length; k++) {
+      show(shown.frames[k].with);
+      lock();
+      reaction(kind, shown.frames, k + 1);
+      await new Promise(r => setTimeout(r, 550));
+    }
+  } catch (error) { byId('odd-result').textContent = `Stopped: ${error.message}`; }
+  finally { odd = null; busy = false; if (state) show(state); }
+}
+
+const controls = () => document.querySelectorAll('[data-odd], #play, #step, #reset, #people button');
+function lock() { controls().forEach(b => { b.disabled = true; }); }
 
 const advance = ticks => run(`/api/live-step/${ticks}/${selected}`, 'POST');
 
@@ -193,6 +262,7 @@ async function choose(id) {
 }
 
 byId('play').onclick = () => setPlaying(!playing);
+document.querySelectorAll('[data-odd]').forEach(b => { b.onclick = () => showOddity(b.dataset.odd); });
 byId('step').onclick = () => { setPlaying(false); advance(1); };
 byId('reset').onclick = async () => {
   while (busy) await new Promise(r => setTimeout(r, 20));
@@ -207,7 +277,7 @@ byId('reset').onclick = async () => {
   finally { busy = false; }
 };
 island.onclick = event => {
-  if (!state) return;
+  if (!state || odd) return;
   const box = island.getBoundingClientRect(), cell = box.width / map.width;
   const x = (event.clientX - box.left) / cell - .5, y = (event.clientY - box.top) / cell - .5;
   const far = a => Math.hypot(a.position % map.width - x, Math.floor(a.position / map.width) - y);

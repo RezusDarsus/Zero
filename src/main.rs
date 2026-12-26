@@ -11,7 +11,7 @@ mod train;
 use controller::{Brain, View};
 use save::SaveFile;
 use serde::Serialize;
-use sim::World;
+use sim::{Oddity, World};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{env, error::Error, io};
@@ -336,6 +336,20 @@ fn serve_live(request: Request, world: &mut World, brain: &Arc<Brain>) -> io::Re
     {
         world.advance(ticks);
         return json(request, live(world, id));
+    }
+    if let Some((kind, id)) = path
+        .strip_prefix("/api/live-odd/")
+        .and_then(|part| part.split_once('/'))
+        && live(world, id).is_some()
+    {
+        let oddity = match kind {
+            "feast" => Oddity::Feast,
+            "lure" => Oddity::Lure,
+            "giant" => Oddity::Giant,
+            _ => return error(request, 400, "Unknown event"),
+        };
+        let shown = world.show_oddity(id.parse().expect("checked above"), oddity, 12);
+        return json(request, shown);
     }
     if let Some(seed) = path
         .strip_prefix("/api/live-reset/")

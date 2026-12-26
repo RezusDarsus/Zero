@@ -259,6 +259,20 @@ pub struct Lessons {
 // twice as long when they could remember places, so memory is worth having.
 const STEER_SIGHT: usize = 3;
 
+// Real food never gives a signal above 0.75.
+const LURE: f32 = 5.0;
+
+/// Unusual things the live page can show to one agent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Oddity {
+    /// Food on all the ground the agent can see.
+    Feast,
+    /// A food signal far stronger than any real one.
+    Lure,
+    /// Something no sense can detect.
+    Giant,
+}
+
 fn direction(from: usize, to: usize) -> usize {
     match to as isize - from as isize {
         1 => 0,
@@ -297,6 +311,9 @@ pub struct World {
     brain_states: Vec<BrainState>,
     #[serde(skip)]
     pub lessons: Option<Lessons>,
+    // A false food signal for one agent: who, direction and last tick.
+    #[serde(skip)]
+    lure: Option<(usize, usize, u64)>,
     #[serde(skip)]
     visit_marks: Vec<u32>,
     #[serde(skip)]
@@ -426,6 +443,13 @@ impl World {
                 senses[offset + direction(from, route.next)] =
                     1.0 - route.length as f32 / (STEER_SIGHT + 1) as f32;
             }
+        }
+        if let Some((who, way, until)) = self.lure
+            && who == id
+            && self.tick <= until
+        {
+            senses[11..15].fill(0.0);
+            senses[11 + way] = LURE;
         }
         for way in 0..4 {
             if self.step_from(from, way).is_none() {
@@ -639,6 +663,7 @@ impl World {
             brain: None,
             brain_states: Vec::new(),
             lessons: None,
+            lure: None,
             visit_marks: vec![0; AREA],
             search_id: 0,
         };
@@ -678,6 +703,47 @@ impl World {
             events: &self.events,
             food: &self.food,
         }
+    }
+
+    /// Shows an agent something unusual for some ticks. Returns each tick twice: with the
+    /// unusual thing, and in a copy of the world without it.
+    pub fn show_oddity(&mut self, id: usize, oddity: Oddity, ticks: u64) -> serde_json::Value {
+        let mut plain = self.clone();
+        let from = self.agents[id].position;
+        // The way the agent would not have gone, so a reaction is easy to see.
+        let mut next = self.clone();
+        next.advance(1);
+        let expected =
+            (next.agents[id].position != from).then(|| direction(from, next.agents[id].position));
+        let way = [2, 1, 3, 0]
+            .into_iter()
+            .map(|turn| (expected.unwrap_or(0) + turn) % 4)
+            .find(|&way| self.step_from(from, way).is_some())
+            .unwrap_or(0);
+        match oddity {
+            Oddity::Feast => {
+                let mut ground = vec![from];
+                for _ in 0..STEER_SIGHT {
+                    let more: Vec<_> = ground.iter().flat_map(|&i| neighbors(i)).collect();
+                    ground.extend(more.into_iter().filter(|&i| self.tiles[i].walkable()));
+                    ground.sort_unstable();
+                    ground.dedup();
+                }
+                for i in ground.into_iter().filter(|&i| i != from) {
+                    self.food[i] = 20.0;
+                }
+            }
+            Oddity::Lure => self.lure = Some((id, way, self.tick + ticks)),
+            Oddity::Giant => {}
+        }
+        let mut frames = Vec::new();
+        for _ in 0..ticks {
+            self.advance(1);
+            plain.advance(1);
+            frames.push(serde_json::json!({ "with": self.live(id), "without": plain.live(id) }));
+        }
+        self.lure = None;
+        serde_json::json!({ "from": from, "way": way, "frames": frames })
     }
 
     /// Everything the live brain page shows, with the brain of one agent.
@@ -1434,6 +1500,33 @@ mod tests {
         world.food[from + 1] = 5.0;
         let food = &world.surroundings(0, &conditions)[11..15];
         assert!((food[0] - 0.75).abs() < 1e-6 && food[1..] == [0.0; 3]);
+    }
+
+    #[test]
+    fn unusual_things_reach_the_brain_only_through_its_senses() {
+        let brain = Brain::random(30, 0.3, 0.9, 1, View::Steer);
+        let brain = Arc::new(crate::train::untrained(&brain, 1));
+        let first = |oddity| {
+            let mut world = World::new_experiment(7, 20, 0.006);
+            world.set_brain(Some(brain.clone()));
+            world.advance(3);
+            let shown = world.show_oddity(0, oddity, 4);
+            assert_eq!(world.tick, 7);
+            assert!(world.lure.is_none());
+            shown["frames"].clone()
+        };
+        // Nothing senses the giant, so nothing at all changes.
+        for frame in first(Oddity::Giant).as_array().unwrap() {
+            assert_eq!(frame["with"], frame["without"]);
+        }
+        for oddity in [Oddity::Feast, Oddity::Lure] {
+            let frame = &first(oddity)[0];
+            assert_ne!(
+                frame["with"]["brain"]["units"],
+                frame["without"]["brain"]["units"]
+            );
+            assert_eq!(frame["with"]["tick"], frame["without"]["tick"]);
+        }
     }
 
     #[test]
