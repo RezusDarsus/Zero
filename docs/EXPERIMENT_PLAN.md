@@ -1,8 +1,8 @@
 # Experiment plan: does human brain wiring help simulated agents survive?
 
-Version 4, 26 December 2026. Status: draft. Values marked **[pilot]** are set during the pilot and then frozen.
+Version 5, 26 December 2026. Status: draft. Values marked **[pilot]** are set during the pilot and then frozen.
 
-**Changed from version 3:** the small brain is built and learns the task (step 4). A check with random wiring showed that the wiring does not affect survival yet, so step 5 is new: the task must need the wiring before human data is used.
+**Changed from version 4:** two memory tests were run and wiring still shows no effect. The cause was found in the code: the body remembers places and walks to them for the network. Step 5 now moves that job to the network (section 8.1).
 
 ## 1. Question
 
@@ -164,7 +164,7 @@ That is roughly **2.5 days** with all 6 cores fully used, excluding testing, fai
 | **2. Brain data: done** | File is in `data/connectomes/`, outside Git | Passed, with the limits in section 2 |
 | **3. Harder world: done** | `--experiment` mode added | Passed. Group E scores 47%, results repeat exactly, and normal mode is unchanged |
 | **4. Controller: done** | `src/controller.rs` and `src/train.rs` added | Passed. Trained 47%, untrained 3–4% (section 8.1) |
-| **5. Make wiring matter** | Change the task so agents must use the network's own memory (section 8.1) | Trained networks with random wiring clearly beat the same networks without wiring |
+| **5. Make wiring matter: not passed yet** | Two limited-sense tests failed. Next: the network chooses the direction and the body no longer remembers places for it (section 8.1) | Trained networks with random wiring clearly beat the same networks without wiring |
 | **6. Networks** | Build groups A–C | Tests confirm connection counts, strengths and spectral radius |
 | **7. Pilot** | Run 9 people. Set every **[pilot]** value | Cost is affordable and scores avoid 0% and 100% |
 | **8. Freeze** | Register the plan publicly, for example on OSF, and tag the code | Dated before the main run |
@@ -188,21 +188,37 @@ Three networks of 219 units, each trained for 50 generations and scored on the s
 
 The difference between wiring and no wiring is 0.2 percentage points, with a standard error of 0.9 points across worlds.
 
-**Likely reason (not yet tested).** Everything the agent needs is in its senses at each moment. The existing place memory, which is separate from the network, already supplies the best remembered food and water. The network has nothing to remember.
+**Two memory tests**
 
-**Options to test, in this order**
+Both limit what the network senses. Each average covers three trainings of 50 generations, scored on the same 20 validation worlds.
 
-1. Remove the remembered-place senses, so the network must track what it has met.
-2. Show some information only briefly, such as a signal that food will appear later in a certain place.
-3. Give the network finer control, such as choosing a direction, instead of four broad goals.
+| What the network senses | With wiring | Without wiring | Difference | Standard error |
+|---|---:|---:|---:|---:|
+| Present only: remembered places hidden | 48.0% | 48.6% | -0.6 points | 1.5 points |
+| Glimpses: also, each other sense shown 1 step in 8 | 9.5% | 7.4% | +2.0 points | 3.2 points |
 
-Compare each option with and without random wiring. Choose the task on this basis only, before any human wiring is tested, so the task is not picked to favour human brains.
+The standard error is across trainings. Three trainings per group can only show large effects.
+
+- **Present only:** wiring gave no visible benefit, and hiding remembered places did not lower survival.
+- **Glimpses:** inconclusive. The networks barely learned (5-15%, untrained 3%), so this version is too hard for 50 generations.
+
+**Why the tests could not work.** The network only names a goal. When it chooses Food or Water, `resource_route` in `src/sim.rs` looks up the agent's remembered places and picks the route. If it finds none, the body explores on its own. Hiding remembered places from the senses did not take them away from the body, so these tests did not require the network to remember where things are.
+
+**Next test**
+
+1. In network mode, stop the body from using remembered places and from exploring automatically.
+2. Let the network choose the direction to move, using only what is visible nearby.
+3. Compare with and without random wiring, with more trainings per group.
+
+Choose the task on this basis only, before any human wiring is tested, so the task is not picked to favour human brains. Group E must then be described as having a place memory that the networks do not have.
 
 **Repeat a run**
 
 ```powershell
 cargo run --release -- --train brain.json --seed 1
 cargo run --release -- --train no-wiring.json --seed 1 --radius 0
+cargo run --release -- --train present.json --seed 1 --view present
+cargo run --release -- --train glimpses.json --seed 1 --view glimpses
 ```
 
 One training took 4–6 minutes on 5 of 12 processor threads.
