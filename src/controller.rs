@@ -1,5 +1,6 @@
 //! A small recurrent brain with fixed wiring. Training changes only the output weights.
 
+use crate::foresight::Foresight;
 use crate::terrain::Rng;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
@@ -87,6 +88,9 @@ pub struct Brain {
     // reads this layer, with HIDDEN + 1 weights per choice.
     #[serde(default)]
     hidden: Vec<f32>,
+    /// Predicts the next senses, once it has been learned.
+    #[serde(default)]
+    pub foresight: Option<Foresight>,
 }
 
 impl Brain {
@@ -143,6 +147,7 @@ impl Brain {
                 .collect(),
             output: vec![0.0; view.choices().len() * output],
             hidden: vec![0.0; hidden],
+            foresight: None,
         }
     }
 
@@ -172,6 +177,7 @@ impl Brain {
             && self.starts.is_sorted()
             && self.starts[self.units] == self.links.len()
             && self.links.iter().all(|&(j, _)| (j as usize) < self.units)
+            && self.foresight.as_ref().is_none_or(|f| f.valid(self.units))
             && self.input.len() == self.units * self.view.senses()
             && if self.view == View::Steer {
                 self.hidden.len() == (self.units + 1) * HIDDEN

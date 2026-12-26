@@ -30,6 +30,11 @@
     #people button { padding: .32rem .45rem; font-size: .8rem; text-align: left; border-left-width: 4px; }
     #people button[aria-pressed=true] { background: var(--ink); color: #fff; }
     #people .dead { opacity: .6; text-decoration: line-through; }
+    .surprise { margin-top: 1rem; }
+    .surprise h3 { margin: 0 0 .35rem; font-size: .95rem; }
+    #surprise { width: 100%; height: 92px; display: block; }
+    #surprise-text { font-size: .85rem; min-height: 1.4em; }
+    #surprise-text.high { color: #a3211b; font-weight: 700; }
     .odd { border: 1px solid var(--line); border-radius: 7px; background: var(--panel); padding: .9rem 1rem; margin-top: 1rem; }
     .odd h3 { margin: 0 0 .6rem; font-size: .95rem; }
     .odd-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
@@ -38,6 +43,7 @@
     main > section { min-width: 0; }
     #odd-result th { text-align: left; font-weight: 400; padding-right: .7rem; white-space: nowrap; }
     #odd-result td { min-width: 1.65rem; height: 1.65rem; text-align: center; border: 1px solid var(--line); background: #fff; }
+    #odd-result td.shock { background: #d92f3a; color: #fff; font-weight: 700; }
     #odd-result td.differs { background: #ffe2a8; font-weight: 700; }
     .people-title { font-size: .95rem; margin-top: 1.1rem; }
     @media (max-width: 1000px) { main { grid-template-columns: minmax(0, 1fr); } }
@@ -56,7 +62,7 @@
       <canvas id="island" role="img" aria-label="Island map with inhabitants, food and springs. Choose an inhabitant from the list of names."></canvas>
       <div class="key">
         <span><i style="background:#ffcc8a"></i>Inhabitant</span><span><i style="background:#d92f3a;border-radius:0"></i>Food</span>
-        <span><i style="background:#79e6ed"></i>Spring</span><span><i style="background:#0000;border:2px solid #fff;outline:1px solid #456"></i>How far the chosen one sees</span>
+        <span><i style="background:#79e6ed"></i>Spring</span><span><i style="background:#0000;border:2px solid #ff2d3d"></i>Surprised now</span><span><i style="background:#0000;border:2px solid #fff;outline:1px solid #456"></i>How far the chosen one sees</span>
       </div>
       <div class="transport">
         <button id="play" class="primary">Pause</button>
@@ -73,10 +79,16 @@
         <div><h3>3. Choice</h3><div class="pad" id="pad"></div><p id="choice-text"></p></div>
       </div>
       <p class="note"><span style="color:#b45a10">Orange</span>: more active than this unit's usual level. <span style="color:#1f6f9c">Blue</span>: less active. Lines are the 400 strongest connections. The wiring is random, not human yet, and the positions of the units have no meaning.</p>
+      <div class="surprise">
+        <h3>Surprise: how wrong was its prediction?</h3>
+        <canvas id="surprise" role="img" aria-label="Surprise over the last steps, with the limit of normal life"></canvas>
+        <p id="surprise-text"></p>
+      </div>
       <div class="odd">
         <h3>Show it something unusual</h3>
         <div class="odd-buttons">
           <button data-odd="feast">Food everywhere</button>
+          <button data-odd="vanish">Food disappears</button>
           <button data-odd="lure">Super-strong food signal</button>
           <button data-odd="giant">Unknown giant</button>
         </div>

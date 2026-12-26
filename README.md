@@ -59,7 +59,7 @@ cargo run --release -- --seed 42 --agents 50 --ticks 16128
 
 ## Watch a brain live
 
-Train a steering brain, then open its page at http://127.0.0.1:8790. It shows the island and the senses, activity and choice of the inhabitant you select. Nothing is saved.
+Train a steering brain, then open its page at http://127.0.0.1:8790. It shows the island and the senses, activity and choice of the inhabitant you select. You can show it unusual things and see how surprised it is, meaning how wrong its prediction of its next senses was. Nothing is saved.
 
 ```powershell
 cargo run --release -- --train steer.json --view steer --generations 12

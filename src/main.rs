@@ -2,6 +2,7 @@ mod cognition;
 mod controller;
 mod culture;
 mod evolution;
+mod foresight;
 mod save;
 mod sim;
 mod society;
@@ -346,6 +347,7 @@ fn serve_live(request: Request, world: &mut World, brain: &Arc<Brain>) -> io::Re
             "feast" => Oddity::Feast,
             "lure" => Oddity::Lure,
             "giant" => Oddity::Giant,
+            "vanish" => Oddity::Vanish,
             _ => return error(request, 400, "Unknown event"),
         };
         let shown = world.show_oddity(id.parse().expect("checked above"), oddity, 12);
@@ -385,7 +387,8 @@ fn train_brain(path: &Path, options: &Options) -> Result<(), Box<dyn Error + Sen
     let food = options.experiment.unwrap_or(0.006);
     let start = Brain::random(UNITS, DENSITY, options.radius, options.seed, options.view);
     let trained = if options.view == View::Steer {
-        train::teach(&start, options.generations, options.seed, food)
+        let taught = train::teach(&start, options.generations, options.seed, food);
+        train::learn_foresight(&taught, food)
     } else {
         train::train(&start, options.generations, options.seed, food)
     };

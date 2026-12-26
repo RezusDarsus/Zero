@@ -5,6 +5,9 @@ const doing = { Exploring: 'walking', Eating: 'eating', Drinking: 'drinking', Re
 // Direction numbers from the simulation: +x, +y, -x, -y.
 const ways = ['east', 'south', 'west', 'north'];
 const SIGHT = 3;
+const senseNames = ['', 'hunger', 'thirst', 'tiredness', 'health', 'daylight', 'warmth', 'carried food', 'carried water',
+  'food underfoot', 'water underfoot', ...['food', 'water'].flatMap(thing => ways.map(way => `${thing} to the ${way}`)),
+  ...ways.map(way => `blocked ground to the ${way}`), ...ways.map(way => `its own step ${way}`)];
 const island = byId('island'), brain = byId('brain');
 const backdrop = document.createElement('canvas');
 let map, links, state, selected = 0, playing = true, busy = false, timer;
@@ -60,6 +63,10 @@ function drawIsland() {
   }
   trail.forEach((i, k) => dot(i, Math.max(1.2, cell * .18), `rgba(255,255,255,${.15 + .6 * k / trail.length})`));
   for (const a of state.agents) if (a.id !== selected) dot(a.position, Math.max(3.4, cell * .42), a.activity === 'Dead' ? '#6b6f6c' : '#ffcc8a', '#2b1c08');
+  for (const a of state.agents) if (a.surprised) {
+    ink.beginPath(); ink.arc(...at(a.position), Math.max(8, cell * 1.15), 0, 7);
+    ink.strokeStyle = '#ff2d3d'; ink.lineWidth = 2.5; ink.stroke();
+  }
   const chosen = state.agents[selected];
   const [x, y] = at(chosen.position), reach = (SIGHT + .5) * cell;
   // Sight is counted in steps, so it covers a diamond.
@@ -155,6 +162,36 @@ function drawPanel() {
   byId('status').textContent = !alive ? 'Everyone has died. Start a new island.' : playing ? 'Running live' : 'Paused';
 }
 
+const latest = live => live.brain?.surprises?.at(-1);
+const surpriseNow = live => { const s = latest(live); return s && s.tick === live.tick ? s : null; };
+const percent = x => `${Math.round(Math.max(0, x) * 100)}%`;
+
+function drawSurprise() {
+  const canvas = byId('surprise'), [ink, width] = prepare(canvas), height = canvas.getBoundingClientRect().height;
+  const limit = state.brain?.surprise_limit, text = byId('surprise-text');
+  text.className = '';
+  if (!limit) { text.textContent = 'This brain has not learned to predict its senses.'; return; }
+  // Each limit is one third of the height. Higher bars are cut and labelled.
+  const unit = height / 3, bottom = height - 1, slot = width / 72;
+  ink.fillStyle = '#dce5dc'; ink.fillRect(0, bottom - unit, width, unit);
+  const list = state.brain.surprises.filter(s => state.tick - s.tick < 72);
+  for (const s of list) {
+    const tall = s.amount / limit * unit, x = width - (state.tick - s.tick + 1) * slot, over = s.amount > limit;
+    ink.fillStyle = over ? '#d92f3a' : '#5d7c70';
+    ink.fillRect(x + 1, bottom - Math.min(tall, height), slot - 2, Math.min(tall, height));
+  }
+  ink.fillStyle = '#2c443d'; ink.font = '12px "Trebuchet MS", system-ui, sans-serif';
+  ink.fillText('limit of normal life', 4, bottom - unit - 5);
+  const now = surpriseNow(state);
+  if (state.agents[selected].activity === 'Dead') text.textContent = 'No more predictions.';
+  else if (!now) text.textContent = 'No prediction to check in this step.';
+  else if (now.amount <= limit) text.textContent = 'Now: about what it expected.';
+  else {
+    text.className = 'high';
+    text.textContent = `Surprised! ${(now.amount / limit).toFixed(1)}× the limit. Mostly ${senseNames[now.sense]}: expected ${percent(now.expected)}, got ${percent(now.sensed)}.`;
+  }
+}
+
 function drawPeople() {
   const box = byId('people');
   if (box.children.length !== state.agents.length) {
@@ -180,7 +217,7 @@ function show(next) {
   const here = state.agents[selected].position;
   if (trail.at(-1) !== here) trail.push(here);
   trail = trail.slice(-40);
-  drawIsland(); drawPanel(); drawBrain(); drawPeople();
+  drawIsland(); drawPanel(); drawBrain(); drawSurprise(); drawPeople();
   byId('reset').disabled = false;
   document.querySelectorAll('#people button').forEach(b => { b.disabled = false; });
   const dead = state.agents[selected].activity === 'Dead';
@@ -210,17 +247,27 @@ function reaction(kind, frames, done) {
     const [mark, word] = act(f[side]), differs = side === 'with' && word !== act(f.without)[1];
     return `<td class="${differs ? 'differs' : ''}" title="${word}">${mark}</td>`;
   }).join('');
-  const { with: a, without: b } = frames[0];
+  const limit = frames[0].with.brain.surprise_limit;
+  const shocks = side => limit ? frames.slice(0, done).map(f => {
+    const s = surpriseNow(f[side]), size = s ? s.amount / limit : null;
+    return `<td class="${size > 1 ? 'shock' : ''}">${size === null ? '–' : size < 10 ? size.toFixed(1) : Math.round(size)}</td>`;
+  }).join('') : '';
+  const start = kind === 'vanish' ? 4 : 0;
+  if (done <= start) { byId('odd-result').textContent = 'It gets food all around. In a few steps the food will disappear…'; return; }
+  const { with: a, without: b } = frames[start];
   const changed = a.brain.units.filter((u, i) => Math.abs(u - b.brain.units[i]) > .05).length;
   const steps = frames.filter(f => act(f.with)[1] !== act(f.without)[1]).length;
   const name = a.agents[selected].name;
   const story = {
     feast: 'It senses only the nearest food, so a hundred meals look the same as one.',
     lure: 'The signal is about 7 times stronger than real food can be. There is no food there.',
+    vanish: 'In step 5 all the food around it was gone. In the copy, the food stayed.',
     giant: 'It has no sense for a giant, so the giant does not exist for this brain.',
   }[kind];
-  byId('odd-result').innerHTML = `<strong>First step: ${changed} of 219 units changed clearly.</strong> ${story}
-    <table><tr><th>With it</th>${row('with')}</tr><tr><th>Without it</th>${row('without')}</tr></table>
+  byId('odd-result').innerHTML = `<strong>${start ? 'When it disappeared' : 'First step'}: ${changed} of 219 units changed clearly.</strong> ${story}
+    <table><tr><th>With it</th>${row('with')}</tr><tr><th>Without it</th>${row('without')}</tr>
+    <tr><th>Surprise with it</th>${shocks('with')}</tr><tr><th>Surprise without it</th>${shocks('without')}</tr></table>
+    Surprise above 1 (red) is rare in normal life.<br>
     ${done < frames.length ? 'Watching…' : steps ? `${name} acted differently in ${steps} of 12 steps (yellow).` : `${name} did exactly the same in all 12 steps.`}`;
 }
 
@@ -284,7 +331,7 @@ island.onclick = event => {
   const nearest = [...state.agents].sort((a, b) => far(a) - far(b))[0];
   if (far(nearest) < 3) choose(nearest.id);
 };
-addEventListener('resize', () => { if (state) { drawIsland(); drawBrain(); } });
+addEventListener('resize', () => { if (state) { drawIsland(); drawBrain(); drawSurprise(); } });
 
 (async () => {
   try {

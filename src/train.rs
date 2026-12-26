@@ -1,6 +1,7 @@
 //! Trains a brain's output weights with an evolution strategy on survival tests.
 
 use crate::controller::{Brain, HIDDEN, hidden_layer, normal};
+use crate::foresight::{Diary, Foresight};
 use crate::sim::{Lessons, World};
 use crate::terrain::Rng;
 use std::sync::Arc;
@@ -161,6 +162,31 @@ pub fn teach(brain: &Brain, rounds: usize, seed: u32, food_share: f32) -> Brain 
             agreed as f64 / count as f64
         );
     }
+    brain
+}
+
+/// Lets a trained brain live normally and learn what it senses after each choice.
+pub fn learn_foresight(brain: &Brain, food_share: f32) -> Brain {
+    // Worlds the brain was not trained on. The last five only measure its usual mistakes.
+    const WORLDS: usize = 20;
+    const CHECK: usize = 5;
+    let shared = Arc::new(brain.clone());
+    let lives = in_parallel(WORLDS, |i| {
+        let seed = TRAINING_SEEDS + 10_000 + i as u32;
+        let mut world = World::new_experiment(seed, AGENTS, food_share);
+        world.set_brain(Some(shared.clone()));
+        world.diary = Some(Diary::default());
+        world.advance(TICKS);
+        world.diary.unwrap()
+    });
+    let join = |lives: &[Diary]| {
+        let mut all = Diary::default();
+        lives.iter().for_each(|life| all.add(life));
+        all
+    };
+    let (lessons, check) = lives.split_at(WORLDS - CHECK);
+    let mut brain = brain.clone();
+    brain.foresight = Some(Foresight::learn(&join(lessons), &join(check)));
     brain
 }
 

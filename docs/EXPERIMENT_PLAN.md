@@ -270,6 +270,17 @@ Start it only after the main study's pilot works. A result from one person's tis
 
 ## 11. Later studies
 
+**Surprise (first version built).** After training, each steering brain also learns to predict its next senses from its activity and its choice. Surprise is the size of the mistake. It only observes and does not change behaviour. First check with one brain and random wiring, on 60 agents in 3 worlds, during the first day:
+
+| Shown to the agent | Agents above the limit | Same agents without it | Median surprise, 1 = limit |
+|---|---:|---:|---:|
+| Food everywhere | 100% | 10% | 3.4 |
+| Food signal about 7 times too strong | 100% | 10% | 10.3 |
+| Object that no sense detects | 10% | 10% | 0.2 |
+| All surrounding food disappears | 100% | 85% | 3.2 (1.2 without) |
+
+The limit was set so that 1% of moments in the check lives exceed it. In five new worlds, 3.2% did during the first two days, so it needs better calibration before use in a study. In the last row, the food was itself unusual, which explains the 85%. These numbers do not show that agents feel anything.
+
 - **Does brain structure matter less when agents can teach each other?** This would use the island's families and teaching.
 - **Can false beliefs become shared rituals?** This needs events the agents can't explain and a way to learn mistaken causes.
 - **Can invention continue without a limit?** Today's 48 fixed tool designs stop progress early.

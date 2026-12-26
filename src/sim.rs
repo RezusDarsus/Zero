@@ -2,6 +2,7 @@ use crate::cognition::{Decision, EpisodeKind, Intent, Mind, Observation, Persona
 use crate::controller::{Brain, Choice, SENSES, STEER_SENSES, View};
 use crate::culture::{Culture, CultureView, Task, Work, Workshop};
 use crate::evolution::{Genome, Speech};
+use crate::foresight::{Diary, Surprise};
 use crate::society::{ADULT_AGE, Life, Society, SocietyView, TICKS_PER_AGE_YEAR};
 use crate::terrain::{self, AREA, Biome, Rng, Tile, WIDTH, distance, neighbors};
 use serde::{Deserialize, Serialize, Serializer};
@@ -238,6 +239,9 @@ struct BrainState {
     // What it sensed last, for the live page.
     senses: Option<[f32; STEER_SENSES]>,
     moved: Option<usize>,
+    last_choice: Option<u8>,
+    // Newest last.
+    surprises: VecDeque<Surprise>,
     // Used only by the teacher.
     heading: usize,
     food: Option<usize>,
@@ -261,6 +265,7 @@ const STEER_SIGHT: usize = 3;
 
 // Real food never gives a signal above 0.75.
 const LURE: f32 = 5.0;
+const VANISH_AFTER: u64 = 4;
 
 /// Unusual things the live page can show to one agent.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -271,6 +276,8 @@ pub enum Oddity {
     Lure,
     /// Something no sense can detect.
     Giant,
+    /// Food all around that suddenly disappears.
+    Vanish,
 }
 
 fn direction(from: usize, to: usize) -> usize {
@@ -311,6 +318,8 @@ pub struct World {
     brain_states: Vec<BrainState>,
     #[serde(skip)]
     pub lessons: Option<Lessons>,
+    #[serde(skip)]
+    pub diary: Option<Diary>,
     // A false food signal for one agent: who, direction and last tick.
     #[serde(skip)]
     lure: Option<(usize, usize, u64)>,
@@ -532,12 +541,37 @@ impl World {
         neighbors(from).find(|&i| direction(from, i) == way && self.tiles[i].walkable())
     }
 
+    // Called with new senses, before the brain has taken them in.
+    fn compare_with_expectation(&mut self, id: usize, brain: &Brain, senses: &[f32; STEER_SENSES]) {
+        let state = &mut self.brain_states[id];
+        let Some(action) = state.last_choice else {
+            return;
+        };
+        if let Some(foresight) = &brain.foresight {
+            let surprise = foresight.surprise(self.tick, &state.units, action, senses);
+            state.surprises.push_back(surprise);
+            if state.surprises.len() > 72 {
+                state.surprises.pop_front();
+            }
+        }
+        if let Some(diary) = &mut self.diary
+            && (self.tick as usize + id).is_multiple_of(4)
+        {
+            diary.units.extend(&state.units);
+            diary.actions.push(action);
+            diary.next.push(*senses);
+        }
+    }
+
     fn choose(&mut self, id: usize, conditions: &Conditions) -> Option<Choice> {
         let brain = self.brain.clone()?;
         if brain.view() == View::Steer {
             let senses = self.surroundings(id, conditions);
             self.brain_states[id].senses = Some(senses);
+            self.compare_with_expectation(id, &brain, &senses);
             let choice = brain.think(&senses, &mut self.brain_states[id].units);
+            let number = View::Steer.choices().iter().position(|&c| c == choice);
+            self.brain_states[id].last_choice = number.map(|n| n as u8);
             if self.lessons.is_none() {
                 return Some(choice);
             }
@@ -663,6 +697,7 @@ impl World {
             brain: None,
             brain_states: Vec::new(),
             lessons: None,
+            diary: None,
             lure: None,
             visit_marks: vec![0; AREA],
             search_id: 0,
@@ -708,7 +743,6 @@ impl World {
     /// Shows an agent something unusual for some ticks. Returns each tick twice: with the
     /// unusual thing, and in a copy of the world without it.
     pub fn show_oddity(&mut self, id: usize, oddity: Oddity, ticks: u64) -> serde_json::Value {
-        let mut plain = self.clone();
         let from = self.agents[id].position;
         // The way the agent would not have gone, so a reaction is easy to see.
         let mut next = self.clone();
@@ -720,30 +754,51 @@ impl World {
             .map(|turn| (expected.unwrap_or(0) + turn) % 4)
             .find(|&way| self.step_from(from, way).is_some())
             .unwrap_or(0);
-        match oddity {
-            Oddity::Feast => {
-                let mut ground = vec![from];
-                for _ in 0..STEER_SIGHT {
-                    let more: Vec<_> = ground.iter().flat_map(|&i| neighbors(i)).collect();
-                    ground.extend(more.into_iter().filter(|&i| self.tiles[i].walkable()));
-                    ground.sort_unstable();
-                    ground.dedup();
-                }
-                for i in ground.into_iter().filter(|&i| i != from) {
-                    self.food[i] = 20.0;
-                }
+        let mut ground = vec![from];
+        for _ in 0..STEER_SIGHT {
+            let more: Vec<_> = ground.iter().flat_map(|&i| neighbors(i)).collect();
+            ground.extend(more.into_iter().filter(|&i| self.tiles[i].walkable()));
+            ground.sort_unstable();
+            ground.dedup();
+        }
+        let before = self.food.clone();
+        let mut plain = self.clone();
+        let lay_food = |world: &mut Self| {
+            for &i in ground.iter().filter(|&&i| i != from) {
+                world.food[i] = 20.0;
             }
+        };
+        match oddity {
+            Oddity::Feast => lay_food(self),
             Oddity::Lure => self.lure = Some((id, way, self.tick + ticks)),
             Oddity::Giant => {}
+            // Both worlds get the food, but it only disappears in one.
+            Oddity::Vanish => {
+                lay_food(self);
+                lay_food(&mut plain);
+            }
         }
         let mut frames = Vec::new();
-        for _ in 0..ticks {
+        for step in 0..ticks {
+            if oddity == Oddity::Vanish && step == VANISH_AFTER {
+                for &i in &ground {
+                    self.food[i] = before[i].min(self.food[i]);
+                }
+            }
             self.advance(1);
             plain.advance(1);
             frames.push(serde_json::json!({ "with": self.live(id), "without": plain.live(id) }));
         }
         self.lure = None;
         serde_json::json!({ "from": from, "way": way, "frames": frames })
+    }
+
+    fn surprised(&self, id: usize) -> bool {
+        let limit = self.brain.as_ref().and_then(|b| b.foresight.as_ref());
+        let last = self.brain_states.get(id).and_then(|s| s.surprises.back());
+        limit
+            .zip(last)
+            .is_some_and(|(f, s)| s.tick == self.tick && s.amount > f.limit)
     }
 
     /// Everything the live brain page shows, with the brain of one agent.
@@ -756,7 +811,7 @@ impl World {
                     "id": a.id, "name": a.name, "position": a.position, "activity": a.activity,
                     "hunger": a.hunger, "thirst": a.thirst, "fatigue": a.fatigue,
                     "health": a.health, "meals": a.meals, "drinks": a.drinks,
-                    "died_at": a.life.died_at,
+                    "died_at": a.life.died_at, "surprised": self.surprised(a.id),
                 })
             })
             .collect();
@@ -767,6 +822,8 @@ impl World {
             serde_json::json!({
                 "agent": id, "units": state.units, "scores": scores,
                 "senses": state.senses.map(|s| s.to_vec()),
+                "surprises": state.surprises,
+                "surprise_limit": brain.foresight.as_ref().map(|f| f.limit),
             })
         });
         serde_json::json!({
@@ -1527,6 +1584,28 @@ mod tests {
             );
             assert_eq!(frame["with"]["tick"], frame["without"]["tick"]);
         }
+    }
+
+    #[test]
+    fn surprise_only_watches() {
+        let brain = Brain::random(30, 0.3, 0.9, 1, View::Steer);
+        let brain = crate::train::untrained(&brain, 1);
+        let live = |brain: &Brain, diary: bool| {
+            let mut world = World::new_experiment(7, 20, 0.006);
+            world.set_brain(Some(Arc::new(brain.clone())));
+            world.diary = diary.then(Diary::default);
+            world.advance(300);
+            world
+        };
+        let first = live(&brain, true);
+        let diary = first.diary.as_ref().unwrap();
+        assert!(diary.actions.len() > 200);
+        let mut watching = brain;
+        watching.foresight = Some(crate::foresight::Foresight::learn(diary, diary));
+        assert!(watching.valid());
+        let second = live(&watching, false);
+        assert!(second.brain_states.iter().any(|s| !s.surprises.is_empty()));
+        assert!(serde_json::to_vec(&first).unwrap() == serde_json::to_vec(&second).unwrap());
     }
 
     #[test]
