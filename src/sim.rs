@@ -379,7 +379,7 @@ impl World {
                 .first()
                 .map_or(0.0, |&(_, score)| ((score + 20.0) / 40.0).clamp(0.0, 1.0))
         };
-        let senses: [f32; SENSES] = [
+        let mut senses: [f32; SENSES] = [
             1.0,
             agent.hunger,
             agent.thirst,
@@ -394,6 +394,10 @@ impl World {
             f32::from(u8::from(agent.life.food_portion)),
             f32::from(u8::from(agent.life.water_portion)),
         ];
+        let mut rng = Rng::new(
+            self.seed ^ (self.tick as u32).rotate_left(13) ^ (id as u32).wrapping_mul(0x9e37_79b1),
+        );
+        brain.view.apply(&mut senses, &mut rng);
         Some(brain.think(&senses, &mut self.brain_states[id]))
     }
 

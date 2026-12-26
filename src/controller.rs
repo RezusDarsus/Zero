@@ -15,8 +15,43 @@ pub enum Choice {
     Explore,
 }
 
+/// What the brain can sense at each moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum View {
+    /// Everything, including the best remembered food and water.
+    #[default]
+    Full,
+    /// No remembered places.
+    Present,
+    /// No remembered places, and each other sense appears only now and then.
+    Glimpses,
+}
+
+// One tick in eight on average, independently for each sense.
+const GLIMPSE: f32 = 0.125;
+
+impl View {
+    pub fn apply(self, senses: &mut [f32; SENSES], rng: &mut Rng) {
+        if self == Self::Full {
+            return;
+        }
+        senses[9] = 0.0;
+        senses[10] = 0.0;
+        if self == Self::Glimpses {
+            // The first sense is a constant.
+            for sense in &mut senses[1..] {
+                if rng.unit() >= GLIMPSE {
+                    *sense = 0.0;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Brain {
+    #[serde(default)]
+    pub view: View,
     pub units: usize,
     // Connections into unit i are links[starts[i]..starts[i + 1]], as (source, weight).
     starts: Vec<usize>,
@@ -61,6 +96,7 @@ impl Brain {
         }
         let mut rng = Rng::new(seed ^ 0x2f6b_14c9);
         Self {
+            view: View::Full,
             units,
             starts,
             links,
@@ -143,6 +179,33 @@ fn spectral_radius(units: usize, wiring: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn views_hide_only_what_they_should() {
+        let seen = |view: View| {
+            let mut rng = Rng::new(1);
+            let mut counts = [0; SENSES];
+            for _ in 0..8000 {
+                let mut senses = [1.0; SENSES];
+                view.apply(&mut senses, &mut rng);
+                for (count, sense) in counts.iter_mut().zip(senses) {
+                    *count += usize::from(sense == 1.0);
+                }
+            }
+            counts
+        };
+        assert_eq!(seen(View::Full), [8000; SENSES]);
+        for view in [View::Present, View::Glimpses] {
+            assert_eq!(seen(view)[9..11], [0, 0]);
+            assert_eq!(seen(view)[0], 8000);
+        }
+        assert_eq!(seen(View::Present)[1..9], [8000; 8]);
+        assert!(
+            seen(View::Glimpses)[1..9]
+                .iter()
+                .all(|n| (850..1150).contains(n))
+        );
+    }
 
     #[test]
     fn wiring_is_scaled_and_symmetric() {

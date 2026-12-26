@@ -8,7 +8,7 @@ mod society;
 mod terrain;
 mod train;
 
-use controller::Brain;
+use controller::{Brain, View};
 use save::SaveFile;
 use serde::Serialize;
 use sim::World;
@@ -28,6 +28,7 @@ struct Options {
     train: Option<PathBuf>,
     generations: usize,
     radius: f32,
+    view: View,
     brain: Option<PathBuf>,
 }
 
@@ -43,6 +44,7 @@ fn options() -> Result<Option<Options>, String> {
         train: None,
         generations: 50,
         radius: 0.9,
+        view: View::Full,
         brain: None,
     };
     let mut args = env::args_os().skip(1);
@@ -50,7 +52,7 @@ fn options() -> Result<Option<Options>, String> {
         let arg = arg.to_str().ok_or("Invalid option encoding")?;
         if arg == "--help" || arg == "-h" {
             println!(
-                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--radius R]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --seed sets its wiring and --radius the wiring strength, where 0 switches it off.\n--brain runs a headless experiment with a trained brain.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
+                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--radius R] [--view full|present|glimpses]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --seed sets its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then.\n--brain runs a headless experiment with a trained brain.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
             );
             return Ok(None);
         }
@@ -94,6 +96,14 @@ fn options() -> Result<Option<Options>, String> {
                     .ok()
                     .filter(|radius| (0.0..=2.0).contains(radius))
                     .ok_or("--radius must be between 0 and 2")?
+            }
+            "--view" => {
+                options.view = match value {
+                    "full" => View::Full,
+                    "present" => View::Present,
+                    "glimpses" => View::Glimpses,
+                    _ => return Err("--view must be full, present or glimpses".into()),
+                }
             }
             "--generations" => options.generations = value.parse().map_err(invalid)?,
             "--ticks" => options.ticks = Some(value.parse().map_err(invalid)?),
@@ -289,7 +299,8 @@ fn train_brain(path: &Path, options: &Options) -> Result<(), Box<dyn Error + Sen
     const UNTRAINED: u32 = 10;
     let file = std::fs::File::create_new(path)?;
     let food = options.experiment.unwrap_or(0.006);
-    let start = Brain::random(UNITS, DENSITY, options.radius, options.seed);
+    let mut start = Brain::random(UNITS, DENSITY, options.radius, options.seed);
+    start.view = options.view;
     let trained = train::train(&start, options.generations, options.seed, food);
     serde_json::to_writer(io::BufWriter::new(file), &trained)?;
 
@@ -306,6 +317,7 @@ fn train_brain(path: &Path, options: &Options) -> Result<(), Box<dyn Error + Sen
             "seed": options.seed,
             "generations": options.generations,
             "radius": options.radius,
+            "view": options.view,
             "food_share": food,
             "validation_worlds": worlds,
             "rules": train::mean(&scores[0]),
