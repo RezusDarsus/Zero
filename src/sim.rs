@@ -236,6 +236,21 @@ pub struct Map<'a> {
 struct BrainState {
     units: Vec<f32>,
     moved: Option<usize>,
+    // Used only by the teacher.
+    heading: usize,
+    food: Option<usize>,
+    water: Option<usize>,
+}
+
+/// Moments collected while a teacher watches: the brain's activity and the teacher's choice.
+#[derive(Clone, Default)]
+pub struct Lessons {
+    /// The teacher's choices are carried out, instead of the brain's.
+    pub teacher_acts: bool,
+    pub units: Vec<f32>,
+    pub choices: Vec<u8>,
+    pub agreed: u64,
+    pub count: u64,
 }
 
 // How far a steering brain sees, in steps. Hand-written walkers with this sight lived about
@@ -278,6 +293,8 @@ pub struct World {
     brain: Option<Arc<Brain>>,
     #[serde(skip)]
     brain_states: Vec<BrainState>,
+    #[serde(skip)]
+    pub lessons: Option<Lessons>,
     #[serde(skip)]
     visit_marks: Vec<u32>,
     #[serde(skip)]
@@ -419,6 +436,72 @@ impl World {
         senses
     }
 
+    fn record_lesson(&mut self, id: usize, choice: Choice, taught: Choice) -> Choice {
+        let lessons = self.lessons.as_mut().unwrap();
+        lessons.count += 1;
+        lessons.agreed += u64::from(choice == taught);
+        // Neighbouring moments are nearly the same, so one in eight is enough.
+        if (self.tick as usize + id).is_multiple_of(8) {
+            let taught = View::Steer.choices().iter().position(|&c| c == taught);
+            lessons.units.extend(&self.brain_states[id].units);
+            lessons.choices.push(taught.unwrap() as u8);
+        }
+        if lessons.teacher_acts { taught } else { choice }
+    }
+
+    // A hand-written walker with the brain's sight and a lasting memory of the last food and
+    // water it saw. It shows the brain what to do during training and is never used in tests.
+    fn teacher(&mut self, id: usize) -> Choice {
+        let from = self.agents[id].position;
+        let food_here = self.food[from] >= 1.0;
+        let water_here = self.tiles[from].spring;
+        let food = self.route(from, STEER_SIGHT, |world, i| world.food[i] >= 1.0);
+        let water = self.route(from, STEER_SIGHT, |world, i| world.tiles[i].spring);
+        let state = &mut self.brain_states[id];
+        if food_here {
+            state.food = Some(from);
+        } else if let Some(route) = food {
+            state.food = Some(route.destination);
+        } else if state.food == Some(from) {
+            state.food = None;
+        }
+        if water_here {
+            state.water = Some(from);
+        } else if let Some(route) = water {
+            state.water = Some(route.destination);
+        }
+        let agent = &self.agents[id];
+        let (hunger, thirst, fatigue) = (agent.hunger, agent.thirst, agent.fatigue);
+        let resting = agent.activity == Activity::Resting;
+        if fatigue > 0.9
+            || (hunger.max(thirst) < 0.74 && (fatigue > 0.76 || (resting && fatigue > 0.14)))
+        {
+            return Choice::Rest;
+        }
+        let goal = if thirst > 0.5 && thirst + 0.09 >= hunger {
+            state.water
+        } else {
+            state.food
+        };
+        if goal == Some(from) {
+            return Choice::Rest;
+        }
+        if let Some(goal) = goal
+            && let Some(route) = self.route(from, 60, |_, i| i == goal)
+        {
+            return Choice::Move(direction(from, route.next));
+        }
+        // Nothing to go to: walk straight, and turn when the way is blocked.
+        let heading = self.brain_states[id].heading;
+        let way = [0, 1, 3, 2]
+            .into_iter()
+            .map(|turn| (heading + turn) % 4)
+            .find(|&way| self.step_from(from, way).is_some())
+            .unwrap_or(heading);
+        self.brain_states[id].heading = way;
+        Choice::Move(way)
+    }
+
     fn step_from(&self, from: usize, way: usize) -> Option<usize> {
         neighbors(from).find(|&i| direction(from, i) == way && self.tiles[i].walkable())
     }
@@ -427,7 +510,12 @@ impl World {
         let brain = self.brain.clone()?;
         if brain.view() == View::Steer {
             let senses = self.surroundings(id, conditions);
-            return Some(brain.think(&senses, &mut self.brain_states[id].units));
+            let choice = brain.think(&senses, &mut self.brain_states[id].units);
+            if self.lessons.is_none() {
+                return Some(choice);
+            }
+            let taught = self.teacher(id);
+            return Some(self.record_lesson(id, choice, taught));
         }
         let from = self.agents[id].position;
         let near = |route: Option<Route>, radius: usize| {
@@ -547,6 +635,7 @@ impl World {
             experiment,
             brain: None,
             brain_states: Vec::new(),
+            lessons: None,
             visit_marks: vec![0; AREA],
             search_id: 0,
         };

@@ -52,7 +52,7 @@ fn options() -> Result<Option<Options>, String> {
         let arg = arg.to_str().ok_or("Invalid option encoding")?;
         if arg == "--help" || arg == "-h" {
             println!(
-                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--radius R] [--view full|present|glimpses|steer]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --seed sets its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then. steer gives it only its surroundings and its last step, and it chooses every step itself.\n--brain runs a headless experiment with a trained brain.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
+                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--radius R] [--view full|present|glimpses|steer]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --seed sets its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then. steer gives it only its surroundings and its last step, and it chooses every step itself. It learns from a hand-written teacher, and --generations sets the teaching rounds.\n--brain runs a headless experiment with a trained brain.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
             );
             return Ok(None);
         }
@@ -301,13 +301,17 @@ fn train_brain(path: &Path, options: &Options) -> Result<(), Box<dyn Error + Sen
     let file = std::fs::File::create_new(path)?;
     let food = options.experiment.unwrap_or(0.006);
     let start = Brain::random(UNITS, DENSITY, options.radius, options.seed, options.view);
-    let trained = train::train(&start, options.generations, options.seed, food);
+    let trained = if options.view == View::Steer {
+        train::teach(&start, options.generations, options.seed, food)
+    } else {
+        train::train(&start, options.generations, options.seed, food)
+    };
     serde_json::to_writer(io::BufWriter::new(file), &trained)?;
 
     let mut brains = vec![None, Some(Arc::new(trained))];
     brains.extend((0..UNTRAINED).map(|i| {
-        let output = train::random_output(&start, options.seed.wrapping_mul(1000) + i);
-        Some(Arc::new(start.with_output(output)))
+        let seed = options.seed.wrapping_mul(1000) + i;
+        Some(Arc::new(train::untrained(&start, seed)))
     }));
     let worlds: Vec<_> = train::VALIDATION_SEEDS.collect();
     let scores = train::score_all(&brains, &worlds, food);

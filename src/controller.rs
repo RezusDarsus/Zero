@@ -6,6 +6,10 @@ use std::f32::consts::TAU;
 
 pub const SENSES: usize = 13;
 pub const STEER_SENSES: usize = 27;
+/// Size of the layer between a steering brain's units and its choices.
+pub const HIDDEN: usize = 64;
+// Weak senses let the wiring hold on to the past for longer.
+const STEER_INPUT: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -79,6 +83,10 @@ pub struct Brain {
     links: Vec<(u32, f32)>,
     input: Vec<f32>,
     pub output: Vec<f32>,
+    // Steering brains only: HIDDEN weights per unit, then HIDDEN offsets. Their output then
+    // reads this layer, with HIDDEN + 1 weights per choice.
+    #[serde(default)]
+    hidden: Vec<f32>,
 }
 
 impl Brain {
@@ -120,15 +128,21 @@ impl Brain {
             starts.push(links.len());
         }
         let mut rng = Rng::new(seed ^ 0x2f6b_14c9);
+        let (scale, hidden, output) = if view == View::Steer {
+            (STEER_INPUT, (units + 1) * HIDDEN, HIDDEN + 1)
+        } else {
+            (1.0, 0, units)
+        };
         Self {
             view,
             units,
             starts,
             links,
             input: (0..units * view.senses())
-                .map(|_| rng.unit() - 0.5)
+                .map(|_| (rng.unit() - 0.5) * scale)
                 .collect(),
-            output: vec![0.0; view.choices().len() * units],
+            output: vec![0.0; view.choices().len() * output],
+            hidden: vec![0.0; hidden],
         }
     }
 
@@ -140,6 +154,18 @@ impl Brain {
         }
     }
 
+    pub fn with_layers(&self, hidden: Vec<f32>, output: Vec<f32>) -> Self {
+        assert_eq!(hidden.len(), self.hidden.len());
+        Self {
+            hidden,
+            ..self.with_output(output)
+        }
+    }
+
+    pub fn hidden_size(&self) -> usize {
+        self.hidden.len()
+    }
+
     pub fn valid(&self) -> bool {
         self.starts.len() == self.units + 1
             && self.starts[0] == 0
@@ -147,7 +173,13 @@ impl Brain {
             && self.starts[self.units] == self.links.len()
             && self.links.iter().all(|&(j, _)| (j as usize) < self.units)
             && self.input.len() == self.units * self.view.senses()
-            && self.output.len() == self.units * self.view.choices().len()
+            && if self.view == View::Steer {
+                self.hidden.len() == (self.units + 1) * HIDDEN
+                    && self.output.len() == (HIDDEN + 1) * self.view.choices().len()
+            } else {
+                self.hidden.is_empty()
+                    && self.output.len() == self.units * self.view.choices().len()
+            }
     }
 
     pub fn think(&self, senses: &[f32], state: &mut Vec<f32>) -> Choice {
@@ -165,16 +197,44 @@ impl Brain {
             })
             .collect();
         *state = next;
+        self.choose(state)
+    }
+
+    /// The choice with the highest score for this activity.
+    pub fn choose(&self, state: &[f32]) -> Choice {
+        let layer;
+        let read = if self.hidden.is_empty() {
+            state
+        } else {
+            layer = hidden_layer(&self.hidden, state);
+            &layer[..]
+        };
         let choices = self.view.choices();
         let mut best = (choices[0], f32::NEG_INFINITY);
-        for (&choice, weights) in choices.iter().zip(self.output.chunks_exact(self.units)) {
-            let score = dot(weights, state);
+        for (&choice, weights) in choices.iter().zip(self.output.chunks_exact(read.len())) {
+            let score = dot(weights, read);
             if score > best.1 {
                 best = (choice, score);
             }
         }
         best.0
     }
+}
+
+/// Values of the hidden layer, followed by a constant 1.
+pub fn hidden_layer(weights: &[f32], state: &[f32]) -> [f32; HIDDEN + 1] {
+    let mut layer = [1.0; HIDDEN + 1];
+    let (rows, offsets) = weights.split_at(state.len() * HIDDEN);
+    layer[..HIDDEN].copy_from_slice(offsets);
+    for (row, x) in rows.chunks_exact(HIDDEN).zip(state) {
+        for (sum, weight) in layer[..HIDDEN].iter_mut().zip(row) {
+            *sum += weight * x;
+        }
+    }
+    for value in &mut layer[..HIDDEN] {
+        *value = value.max(0.0);
+    }
+    layer
 }
 
 pub fn normal(rng: &mut Rng) -> f32 {
