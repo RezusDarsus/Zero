@@ -147,14 +147,19 @@ function drawPanel() {
   byId('senses').innerHTML = rows.map(([name, value, text, kind]) =>
     `<div class="bar ${kind ?? ''}"><b><span style="all:unset">${name}</span><span style="all:unset">${text ?? Math.round(value * 100) + '%'}</span></b><span><i style="width:${value * 100}%"></i></span></div>`).join('');
   const scores = state.brain?.scores;
-  const best = scores && !dead ? scores.indexOf(Math.max(...scores)) : -1;
+  const best = scores && !dead ? state.brain.action : -1;
+  const own = scores ? scores.indexOf(Math.max(...scores)) : -1;
   // Eating and drinking happen without asking the brain.
   const automatic = a.activity === 'Eating' || a.activity === 'Drinking';
   const on = automatic ? -1 : best;
   const cells = [null, [3, 'North'], null, [2, 'West'], [4, 'Rest'], [0, 'East'], null, [1, 'South'], null];
   byId('pad').innerHTML = cells.map(c => c ? `<div class="${c[0] === on ? 'on' : ''}">${c[1]}</div>` : '<span></span>').join('');
   byId('choice-text').textContent = dead ? 'No more choices.' : automatic ? `${a.activity} is automatic. The brain waits.`
-    : best < 0 ? 'Waiting for the first step.' : best === 4 ? 'Stay and rest' : `Walk ${ways[best]}`;
+    : best < 0 ? 'Waiting for the first step.' : (best === 4 ? 'Stay and rest' : `Walk ${ways[best]}`)
+      + (own !== best ? `. Surprise took over: the brain alone would ${own === 4 ? 'rest' : `walk ${ways[own]}`}.` : '');
+  byId('reaction').value = state.reaction;
+  byId('reactions').textContent = state.reaction === 'none' ? 'Surprise only watches now.'
+    : `${a.name} has reacted ${state.brain.reactions} times. It gets used to surprises that repeat. We wrote this rule; the brain did not invent it.`;
   const alive = state.agents.filter(p => p.activity !== 'Dead').length;
   byId('alive').textContent = `Inhabitants: ${alive} of ${state.agents.length} alive`;
   const c = state.conditions;
@@ -220,7 +225,7 @@ function show(next) {
   if (trail.at(-1) !== here) trail.push(here);
   trail = trail.slice(-40);
   drawIsland(); drawPanel(); drawBrain(); drawSurprise(); drawPeople();
-  byId('reset').disabled = false;
+  byId('reset').disabled = byId('reaction').disabled = false;
   document.querySelectorAll('#people button').forEach(b => { b.disabled = false; });
   const dead = state.agents[selected].activity === 'Dead';
   document.querySelectorAll('[data-odd]').forEach(b => { b.disabled = dead; });
@@ -240,7 +245,7 @@ function act(live) {
   if (a === 'Dead') return ['✕', 'dead'];
   if (a === 'Eating') return ['eat', 'eat'];
   if (a === 'Drinking') return ['drink', 'drink'];
-  const s = live.brain.scores, best = s.indexOf(Math.max(...s));
+  const best = live.brain.action;
   return best === 4 ? ['zz', 'rest'] : [['→', '↓', '←', '↑'][best], ways[best]];
 }
 
@@ -291,7 +296,7 @@ async function showOddity(kind) {
   finally { odd = null; busy = false; if (state) show(state); }
 }
 
-const controls = () => document.querySelectorAll('[data-odd], #play, #step, #reset, #people button');
+const controls = () => document.querySelectorAll('[data-odd], #play, #step, #reset, #reaction, #people button');
 function lock() { controls().forEach(b => { b.disabled = true; }); }
 
 const advance = ticks => run(`/api/live-step/${ticks}/${selected}`, 'POST');
@@ -312,6 +317,11 @@ async function choose(id) {
 
 byId('play').onclick = () => setPlaying(!playing);
 document.querySelectorAll('[data-odd]').forEach(b => { b.onclick = () => showOddity(b.dataset.odd); });
+byId('reaction').onchange = async event => {
+  const name = event.target.value;
+  while (busy) await new Promise(r => setTimeout(r, 20));
+  run(`/api/live-reaction/${name}/${selected}`, 'POST');
+};
 byId('step').onclick = () => { setPlaying(false); advance(1); };
 byId('reset').onclick = async () => {
   while (busy) await new Promise(r => setTimeout(r, 20));

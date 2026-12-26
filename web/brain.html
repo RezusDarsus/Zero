@@ -83,6 +83,15 @@
         <h3>Surprise: how wrong was its prediction?</h3>
         <canvas id="surprise" role="img" aria-label="Surprise over the last steps, with the limit of normal life"></canvas>
         <p id="surprise-text"></p>
+        <label class="speed">When surprised, everyone should
+          <select id="reaction">
+            <option value="none">do nothing special</option>
+            <option value="freeze">stop and rest</option>
+            <option value="approach">go towards it</option>
+            <option value="avoid">move away from it</option>
+          </select>
+        </label>
+        <p class="note" id="reactions"></p>
       </div>
       <div class="odd">
         <h3>Show it something unusual</h3>

@@ -12,7 +12,7 @@ mod train;
 use controller::{Brain, View};
 use save::SaveFile;
 use serde::Serialize;
-use sim::{Oddity, World};
+use sim::{Oddity, Reaction, World};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{env, error::Error, io};
@@ -30,6 +30,7 @@ struct Options {
     generations: usize,
     radius: f32,
     units: usize,
+    reaction: Reaction,
     view: View,
     brain: Option<PathBuf>,
 }
@@ -47,6 +48,7 @@ fn options() -> Result<Option<Options>, String> {
         generations: 50,
         radius: 0.9,
         units: 219,
+        reaction: Reaction::None,
         view: View::Full,
         brain: None,
     };
@@ -55,7 +57,7 @@ fn options() -> Result<Option<Options>, String> {
         let arg = arg.to_str().ok_or("Invalid option encoding")?;
         if arg == "--help" || arg == "-h" {
             println!(
-                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--units N] [--radius R] [--view full|present|glimpses|steer]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --units sets its size, --seed its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then. steer gives it only its surroundings and its last step, and it chooses every step itself. It learns from a hand-written teacher, and --generations sets the teaching rounds.\n--brain runs an experiment with a trained brain. Without --ticks it needs a steer brain, opens a live page of the island and the brain, and saves nothing.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
+                "Project Genesis\n\nUsage: project-genesis [--seed N] [--agents 20..50] [--port N] [--ticks N] [--save FILE] [--import-phase1 FILE] [--experiment FOOD] [--brain FILE] [--train FILE] [--generations N] [--reaction none|freeze|approach|avoid] [--units N] [--radius R] [--view full|present|glimpses|steer]\n\n--experiment starts a survival test with no births, old age, sharing, teaching or tools. FOOD is the share of food sites kept, above 0 and up to 1. Total food stays about the same.\n--train trains a small brain on survival tests, compares it with untrained brains and the rules, and writes it to a new FILE. --units sets its size, --seed its wiring and --radius the wiring strength, where 0 switches it off. --view limits its senses: present hides remembered places, and glimpses also shows each other sense only now and then. steer gives it only its surroundings and its last step, and it chooses every step itself. It learns from a hand-written teacher, and --generations sets the teaching rounds.\n--brain runs an experiment with a trained brain. --reaction sets what a surprised inhabitant does. Without --ticks it needs a steer brain, opens a live page of the island and the brain, and saves nothing.\nUse --ticks for a headless JSON summary. Headless runs save only when --save is set."
             );
             return Ok(None);
         }
@@ -99,6 +101,11 @@ fn options() -> Result<Option<Options>, String> {
                     .ok()
                     .filter(|radius| (0.0..=2.0).contains(radius))
                     .ok_or("--radius must be between 0 and 2")?
+            }
+            "--reaction" => {
+                options.reaction = value
+                    .parse()
+                    .map_err(|()| "--reaction must be none, freeze, approach or avoid")?
             }
             "--units" => {
                 options.units = value
@@ -347,6 +354,15 @@ fn serve_live(request: Request, world: &mut World, brain: &Arc<Brain>) -> io::Re
         world.advance(ticks);
         return json(request, live(world, id));
     }
+    if let Some((name, id)) = path
+        .strip_prefix("/api/live-reaction/")
+        .and_then(|part| part.split_once('/'))
+        && let Ok(reaction) = name.parse()
+        && live(world, id).is_some()
+    {
+        world.reaction = reaction;
+        return json(request, live(world, id));
+    }
     if let Some((kind, id)) = path
         .strip_prefix("/api/live-odd/")
         .and_then(|part| part.split_once('/'))
@@ -366,7 +382,9 @@ fn serve_live(request: Request, world: &mut World, brain: &Arc<Brain>) -> io::Re
         .strip_prefix("/api/live-reset/")
         .and_then(|part| part.parse().ok())
     {
+        let reaction = world.reaction;
         *world = world.restart(seed);
+        world.reaction = reaction;
         world.set_brain(Some(brain.clone()));
         return json(request, world.live(0));
     }
@@ -488,6 +506,7 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     };
     if brain.is_some() {
         world.set_brain(brain.clone());
+        world.reaction = options.reaction;
     }
     if let Some(ticks) = options.ticks {
         let initial_population = world.society().founders;

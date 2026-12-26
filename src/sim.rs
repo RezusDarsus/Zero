@@ -242,6 +242,11 @@ struct BrainState {
     last_choice: Option<u8>,
     // Newest last.
     surprises: VecDeque<Surprise>,
+    // How used it is to surprises in each sense, above the usual limit.
+    used_to: [f32; STEER_SENSES],
+    // A reaction in progress, and its remaining steps.
+    reacting: Option<(Choice, u8)>,
+    reactions: u32,
     // Used only by the teacher.
     heading: usize,
     food: Option<usize>,
@@ -266,6 +271,40 @@ const STEER_SIGHT: usize = 3;
 // Real food never gives a signal above 0.75.
 const LURE: f32 = 5.0;
 const VANISH_AFTER: u64 = 4;
+
+/// What an agent does when it is surprised. These rules are written by hand, and only the
+/// moment they start comes from the brain's own prediction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reaction {
+    #[default]
+    None,
+    /// Stop and rest.
+    Freeze,
+    /// Go towards surprising food or water.
+    Approach,
+    /// Go away from it.
+    Avoid,
+}
+
+impl std::str::FromStr for Reaction {
+    type Err = ();
+
+    fn from_str(name: &str) -> Result<Self, ()> {
+        match name {
+            "none" => Ok(Self::None),
+            "freeze" => Ok(Self::Freeze),
+            "approach" => Ok(Self::Approach),
+            "avoid" => Ok(Self::Avoid),
+            _ => Err(()),
+        }
+    }
+}
+
+const REACTION_STEPS: u8 = 2;
+// Each reaction to a sense makes the next one need more surprise. This fades in about a day.
+const GETS_USED_TO: f32 = 1.5;
+const FORGETS: f32 = 0.99;
 
 /// Unusual things the live page can show to one agent.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,6 +359,8 @@ pub struct World {
     pub lessons: Option<Lessons>,
     #[serde(skip)]
     pub diary: Option<Diary>,
+    #[serde(skip)]
+    pub reaction: Reaction,
     // A false food signal for one agent: who, direction and last tick.
     #[serde(skip)]
     lure: Option<(usize, usize, u64)>,
@@ -541,6 +582,41 @@ impl World {
         neighbors(from).find(|&i| direction(from, i) == way && self.tiles[i].walkable())
     }
 
+    // The action that replaces the brain's choice while an agent reacts to a surprise.
+    fn react(&mut self, id: usize, brain: &Brain) -> Option<Choice> {
+        if self.reaction == Reaction::None {
+            return None;
+        }
+        let limit = brain.foresight.as_ref()?.limit;
+        let state = &mut self.brain_states[id];
+        for used in &mut state.used_to {
+            *used *= FORGETS;
+        }
+        if let Some(last) = state.surprises.back()
+            && last.tick == self.tick
+            && last.amount > limit * (1.0 + state.used_to[last.sense])
+        {
+            // Food signals are senses 11 to 14 and water signals 15 to 18.
+            let towards = ((11..19).contains(&last.sense) && last.sensed > last.expected)
+                .then(|| (last.sense - 11) % 4);
+            let action = match self.reaction {
+                Reaction::None => None,
+                Reaction::Freeze => Some(Choice::Rest),
+                Reaction::Approach => towards.map(Choice::Move),
+                Reaction::Avoid => towards.map(|way| Choice::Move((way + 2) % 4)),
+            };
+            if let Some(action) = action {
+                let used = &mut state.used_to[last.sense];
+                *used = (1.0 + *used) * GETS_USED_TO - 1.0;
+                state.reacting = Some((action, REACTION_STEPS));
+                state.reactions += 1;
+            }
+        }
+        let (action, steps) = state.reacting?;
+        state.reacting = (steps > 1).then_some((action, steps - 1));
+        Some(action)
+    }
+
     // Called with new senses, before the brain has taken them in.
     fn compare_with_expectation(&mut self, id: usize, brain: &Brain, senses: &[f32; STEER_SENSES]) {
         let state = &mut self.brain_states[id];
@@ -570,6 +646,7 @@ impl World {
             self.brain_states[id].senses = Some(senses);
             self.compare_with_expectation(id, &brain, &senses);
             let choice = brain.think(&senses, &mut self.brain_states[id].units);
+            let choice = self.react(id, &brain).unwrap_or(choice);
             let number = View::Steer.choices().iter().position(|&c| c == choice);
             self.brain_states[id].last_choice = number.map(|n| n as u8);
             if self.lessons.is_none() {
@@ -698,6 +775,7 @@ impl World {
             brain_states: Vec::new(),
             lessons: None,
             diary: None,
+            reaction: Reaction::None,
             lure: None,
             visit_marks: vec![0; AREA],
             search_id: 0,
@@ -823,12 +901,14 @@ impl World {
                 "agent": id, "units": state.units, "scores": scores,
                 "senses": state.senses.map(|s| s.to_vec()),
                 "surprises": state.surprises,
+                "action": state.last_choice,
+                "reactions": state.reactions,
                 "surprise_limit": brain.foresight.as_ref().map(|f| f.limit),
             })
         });
         serde_json::json!({
             "seed": self.seed, "tick": self.tick, "conditions": self.conditions(),
-            "survival": self.survival_score(), "agents": agents, "food": food, "brain": brain,
+            "reaction": self.reaction, "survival": self.survival_score(), "agents": agents, "food": food, "brain": brain,
         })
     }
 
@@ -1584,6 +1664,49 @@ mod tests {
             );
             assert_eq!(frame["with"]["tick"], frame["without"]["tick"]);
         }
+    }
+
+    #[test]
+    fn reactions_follow_surprise_and_fade_when_it_repeats() {
+        let brain = Brain::random(30, 0.3, 0.9, 1, View::Steer);
+        let mut brain = crate::train::untrained(&brain, 1);
+        let mut world = World::new_experiment(7, 20, 0.006);
+        world.set_brain(Some(Arc::new(brain.clone())));
+        world.diary = Some(Diary::default());
+        world.advance(200);
+        let diary = world.diary.take().unwrap();
+        brain.foresight = Some(crate::foresight::Foresight::learn(&diary, &diary));
+        let limit = brain.foresight.as_ref().unwrap().limit;
+        let react = |reaction, sense, amount, times: u64| {
+            let mut world = World::new_experiment(7, 20, 0.006);
+            world.set_brain(Some(Arc::new(brain.clone())));
+            world.reaction = reaction;
+            let mut actions = Vec::new();
+            for tick in 0..times {
+                world.tick = tick;
+                world.brain_states[0].surprises.push_back(Surprise {
+                    tick,
+                    amount: amount * limit,
+                    sense,
+                    expected: 0.0,
+                    sensed: 0.7,
+                });
+                actions.push(world.react(0, &brain));
+            }
+            (actions, world.brain_states[0].reactions)
+        };
+        // Sense 12 is food towards +y, sense 19 is blocked ground.
+        let one = |reaction, sense, amount| react(reaction, sense, amount, 1).0[0];
+        assert_eq!(one(Reaction::Approach, 12, 2.0), Some(Choice::Move(1)));
+        assert_eq!(one(Reaction::Avoid, 12, 2.0), Some(Choice::Move(3)));
+        assert_eq!(one(Reaction::Freeze, 19, 2.0), Some(Choice::Rest));
+        assert_eq!(one(Reaction::Approach, 19, 2.0), None);
+        assert_eq!(one(Reaction::Approach, 12, 0.9), None);
+        assert_eq!(one(Reaction::None, 12, 9.0), None);
+        // The same surprise again and again soon stops causing a reaction.
+        let (actions, reactions) = react(Reaction::Freeze, 12, 2.0, 12);
+        assert_eq!(reactions, 2);
+        assert_eq!(actions[11], None);
     }
 
     #[test]
