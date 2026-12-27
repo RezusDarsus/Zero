@@ -1,6 +1,31 @@
-# Project Genesis
+# Zero — Learning and Knowledge Transfer in Artificial-Life Simulations
 
-An artificial-life research prototype. A seeded Rust simulation generates an island with 1 km² of dry land and places 20–50 founders on it. The browser viewer follows their survival, learning, and society as new generations are born.
+**How do remembered resource locations and teaching affect survival across generations?** Zero runs a seeded Rust simulation on an island with 1 km² of dry land. The project uses the Genesis executable and checkpoint names internally.
+
+## A controlled comparison
+
+I ran five conditions on the same ten initial world seeds (11–20), with 30 founders per run and 4,320 ticks per world (30 island days). Each cell shows the mean and sample standard deviation across seeds. Population includes descendants. Meals per kilometre divides all meals by total travel and serves as a rough measure of foraging efficiency.
+
+| Condition | Founder survival | Final population | Meals/km |
+| --- | ---: | ---: | ---: |
+| No spatial recall | 99.0 ± 3.2% | 66.4 ± 3.9 | 1.032 ± 0.031 |
+| Individual recall | 100.0 ± 0.0% | 65.7 ± 2.0 | 1.032 ± 0.031 |
+| One-day memory limit | 100.0 ± 0.0% | 65.2 ± 3.4 | 1.032 ± 0.034 |
+| Same-generation lessons | 100.0 ± 0.0% | 66.4 ± 2.7 | 1.032 ± 0.031 |
+| All generations | 100.0 ± 0.0% | 66.1 ± 3.1 | 1.029 ± 0.034 |
+
+**Survival was close to its ceiling.** Three of 300 founders died without spatial recall. All 300 survived in each other condition. Allowing lessons between generations increased teaching activity, but the mean final population was 66.1 compared with 66.4 for same-generation teaching. This short pilot cannot establish a long-term benefit.
+
+The first three conditions disable both resource and craft lessons. The first removes remembered destinations while retaining perception and resource learning. The second uses normal recall. The third excludes locations last seen at least 144 ticks ago. The final two restore normal recall and allow lessons within one generation or across all generations. Sharing, births and individual invention remain enabled throughout. These runs use normal worlds because the separate `--experiment` mode disables births. Matching seeds controls starting conditions. Different decisions can change subsequent random draws.
+
+[Inspect all 50 runs](docs/learning.csv) · [Read the runner](docs/learning.py)
+
+```sh
+cargo build --release --locked
+python docs/learning.py
+```
+
+The runner sets `ZERO_LEARNING` per process and rewrites the CSV. Leave it unset for the standard viewer. A longer follow-up should track descendants by cohort and vary food scarcity.
 
 ## Run it
 
@@ -11,18 +36,6 @@ Bodies in 3D and 2.5D use the island's metres per cell. At island scale, colored
 The world seed and inhabitant ID determine each person's appearance. Children grow and older inhabitants develop gray hair. These visual traits are independent of the simulation's genetic traits. Trees, rocks, snow and shoreline details are visual scenery. Use the Resources layer for current availability.
 
 Drag to orbit, scroll or pinch to zoom, and select an inhabitant or use the picker to inspect them. **Follow** keeps the camera with the selected inhabitant. **Map** opens the overhead view and is available when WebGL 2 is unavailable. Terrain uses the island's existing elevation values with exaggerated relief for readability. All three views use the same simulation state and keep the family and discovery panels.
-
-The upgraded viewer runs at [the island preview](http://127.0.0.1:8775/) with a separate checkpoint. To restart it after stopping the server, run the following command.
-
-```powershell
-cargo +stable-x86_64-pc-windows-gnu run --release --target-dir target/island -- --port 8775 --save .genesis/island-view.json
-```
-
-The earlier local 3D preview uses port `8766` and the separate checkpoint `.genesis/3d-preview-tick-62396.json`. To restart that preview on this Windows workspace, run the following command and open [the 3D preview](http://127.0.0.1:8766/).
-
-```powershell
-cargo +stable-x86_64-pc-windows-gnu run --release --target-dir target/viewer3d -- --port 8766 --save .genesis/3d-preview-tick-62396.json
-```
 
 The browser loads its 3D assets from the local server. The vendored Three.js and OrbitControls files are from version `0.180.0` and retain the upstream MIT license in `web/vendor/three.LICENSE`.
 
@@ -57,7 +70,7 @@ cargo run --release -- --seed 42 --agents 50 --ticks 16128
 
 `--ticks` runs without a browser and prints a JSON summary with population, consumption, distance traveled, final conditions, and learning, society, and culture outcomes. Add `--save FILE` to resume an existing checkpoint or save a new run. There are 144 ticks per day and 28 days per season, so this command advances one full seasonal cycle. A seed and population produce repeatable runs with the same build and tick inputs. Use `--help` to see all options. The browser server binds to localhost and saves after each advance.
 
-## Watch a brain live
+## Agent State and Learning Visualisation
 
 Train a steering brain, then open its page at http://127.0.0.1:8790. It shows the island and the senses, activity and choice of the inhabitant you select. You can show it unusual things and see how surprised it is, meaning how wrong its prediction of its next senses was. Nothing is saved.
 

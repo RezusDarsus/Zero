@@ -387,7 +387,12 @@ impl Society {
                     self.gifts += 1;
                 }
             }
-            if bond.last_lesson.is_none_or(|last| tick - last >= 36) {
+            let allow_lessons = match crate::learning() {
+                crate::Learning::Full => true,
+                crate::Learning::Peers => a.life.generation == b.life.generation,
+                _ => false,
+            };
+            if allow_lessons && bond.last_lesson.is_none_or(|last| tick - last >= 36) {
                 let first_teaches = a.life.age(tick) >= b.life.age(tick);
                 let (teacher, learner) = if first_teaches {
                     (&mut *a, &mut *b)
@@ -404,7 +409,7 @@ impl Society {
                     self.family_lessons += u64::from(family);
                 }
             }
-            if bond.last_craft_lesson.is_none_or(|last| tick - last >= 42) {
+            if allow_lessons && bond.last_craft_lesson.is_none_or(|last| tick - last >= 42) {
                 let older_first = a.life.generation < b.life.generation
                     || a.life.generation == b.life.generation
                         && a.life.age(tick) >= b.life.age(tick);

@@ -332,12 +332,17 @@ impl Mind {
         season: usize,
         biome_at: impl Fn(usize) -> Biome,
     ) -> Vec<(usize, f32)> {
+        if crate::learning() == crate::Learning::NoRecall {
+            return Vec::new();
+        }
         let mut candidates: Vec<_> = self
             .places
             .iter()
             .filter_map(|place| {
                 let range = distance(from, place.position);
-                if place.resource != resource
+                if (crate::learning() == crate::Learning::Decay
+                    && tick.saturating_sub(place.last_seen) >= crate::sim::TICKS_PER_DAY)
+                    || place.resource != resource
                     || !(1..=30).contains(&range)
                     || place.retry_after > tick
                 {

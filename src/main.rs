@@ -18,6 +18,22 @@ use std::sync::Arc;
 use std::{env, error::Error, io};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
+// A process runs a single fresh headless trial. The viewer keeps its defaults.
+#[derive(Clone, Copy, PartialEq)]
+enum Learning {
+    NoRecall,
+    Individual,
+    Decay,
+    Peers,
+    Full,
+}
+
+static TRIAL: std::sync::OnceLock<Learning> = std::sync::OnceLock::new();
+
+fn learning() -> Learning {
+    TRIAL.get().copied().unwrap_or(Learning::Full)
+}
+
 struct Options {
     seed: u32,
     agents: usize,
@@ -469,6 +485,23 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
     let Some(options) = options()? else {
         return Ok(());
     };
+    let condition = env::var("ZERO_LEARNING").ok();
+    if let Some(name) = condition.as_deref() {
+        if options.ticks.is_none() || options.save.is_some() || options.train.is_some()
+            || options.import_phase_one.is_some() || options.experiment.is_some() || options.brain.is_some()
+        {
+            return Err("ZERO_LEARNING requires a fresh headless world with --ticks".into());
+        }
+        let mode = match name {
+            "no-recall" => Learning::NoRecall,
+            "individual" => Learning::Individual,
+            "decay" => Learning::Decay,
+            "peers" => Learning::Peers,
+            "full" => Learning::Full,
+            _ => return Err("Unknown ZERO_LEARNING condition".into()),
+        };
+        let _ = TRIAL.set(mode);
+    }
     if let Some(path) = &options.train {
         return train_brain(path, &options);
     }
@@ -548,6 +581,12 @@ fn run() -> Result<(), Box<dyn Error + Send + Sync>> {
                 "food_share": share,
                 "survival_score": world.survival_score(),
             });
+        }
+        if let Some(name) = condition {
+            summary["condition"] = name.into();
+            summary["living_founders"] = state.agents.iter()
+                .filter(|a| a.life.generation == 0 && a.activity != sim::Activity::Dead)
+                .count().into();
         }
         println!("{}", serde_json::to_string_pretty(&summary)?);
         return Ok(());
